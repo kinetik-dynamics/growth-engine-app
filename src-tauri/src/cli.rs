@@ -69,6 +69,9 @@ pub struct RunOptions<'a> {
     /// Tools the user has allowed this agent to use without asking.
     pub allowed_tools: &'a [String],
     pub cancel: Option<&'a AtomicBool>,
+    /// Let the agent create and edit files in `cwd` without asking (the site
+    /// builder). Off, the agent may only read and answer.
+    pub edit_files: bool,
 }
 
 #[derive(Debug)]
@@ -125,13 +128,13 @@ pub fn find_in_dirs(bin: &str, dirs: impl Iterator<Item = PathBuf>) -> Option<Pa
     None
 }
 
-fn find_on_path(bin: &str) -> Option<PathBuf> {
+pub fn find_on_path(bin: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     find_in_dirs(bin, std::env::split_paths(&path))
 }
 
 /// Stops the CLI and anything it started (npm shims run node as a child).
-fn kill_tree(child: &mut Child) {
+pub fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -170,7 +173,8 @@ fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = cwd {
-        command.current_dir(dir);
+        // Some CLIs (OpenCode) take their folder from PWD, not the process's.
+        command.current_dir(dir).env("PWD", dir);
     }
     #[cfg(windows)]
     {
@@ -495,6 +499,9 @@ pub fn prompt(
             if !allowed.is_empty() {
                 args.extend(["--allowedTools", &claude_allowed]);
             }
+            if options.edit_files {
+                args.extend(["--permission-mode", "acceptEdits"]);
+            }
         }
         // agy has no stdin mode: the prompt must be the value of -p.
         "antigravity" => {
@@ -509,9 +516,24 @@ pub fn prompt(
             if !allowed.is_empty() {
                 args.extend(["--settings", &antigravity_settings]);
             }
+            if options.edit_files {
+                args.extend(["--mode", "accept-edits"]);
+            }
         }
-        "gemini" => args.extend(["--skip-trust", "-p", "Follow the instructions given on stdin."]),
-        "codex" => args.extend(["exec", "--skip-git-repo-check", "-"]),
+        "gemini" => {
+            args.extend(["--skip-trust", "-p", "Follow the instructions given on stdin."]);
+            if options.edit_files {
+                args.extend(["--approval-mode", "auto_edit"]);
+            }
+        }
+        "codex" => {
+            args.extend(["exec", "--skip-git-repo-check"]);
+            if options.edit_files {
+                args.extend(["--sandbox", "workspace-write"]);
+            }
+            args.push("-");
+        }
+        // OpenCode lets the agent edit files in its folder by default.
         "opencode" => args.extend(["run", "--format", "json", "Follow the instructions given on stdin."]),
         _ => unreachable!("every provider in PROVIDERS has an invocation"),
     }

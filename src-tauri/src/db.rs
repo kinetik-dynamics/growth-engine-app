@@ -274,6 +274,13 @@ CREATE TABLE IF NOT EXISTS offer_skills (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS site_skills (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS channel_skills (
     channel_id TEXT PRIMARY KEY,
     skill_id   TEXT NOT NULL
@@ -299,6 +306,28 @@ CREATE TABLE IF NOT EXISTS offer_drafts (
     synced_at      INTEGER,
     remote_id      INTEGER
 );
+CREATE TABLE IF NOT EXISTS site_projects (
+    id         TEXT PRIMARY KEY,
+    lead_key   TEXT NOT NULL UNIQUE,
+    name       TEXT NOT NULL,
+    website    TEXT NOT NULL,
+    slug       TEXT NOT NULL UNIQUE,
+    lead       TEXT NOT NULL DEFAULT '{}',
+    provider   TEXT,
+    status     TEXT NOT NULL DEFAULT 'draft',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS site_messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    site_id     TEXT NOT NULL,
+    role        TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    provider    TEXT,
+    commit_hash TEXT,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS site_messages_site ON site_messages (site_id, id);
 CREATE TABLE IF NOT EXISTS lead_research (
     kind          TEXT NOT NULL,
     item_id       INTEGER NOT NULL,
@@ -336,6 +365,18 @@ const IDEA_COLUMNS: &str = "id, title, short_notes, pain_addressed, target_keywo
     channel_platform, topic_title, topic_description, image_file, skill_name";
 
 /// Columns added after the first release; `migrate` adds any that are missing.
+/// Site columns added after the table first shipped.
+const ADDED_SITE_COLUMNS: [(&str, &str); 8] = [
+    ("github_repo", "TEXT"),
+    ("github_url", "TEXT"),
+    ("pushed_commit", "TEXT"),
+    ("pushed_at", "INTEGER"),
+    ("vercel_project_id", "TEXT"),
+    ("vercel_project_name", "TEXT"),
+    ("vercel_url", "TEXT"),
+    ("skill_id", "TEXT"),
+];
+
 const ADDED_IDEA_COLUMNS: [(&str, &str); 9] = [
     ("sent_at", "INTEGER"),
     ("remote_id", "INTEGER"),
@@ -367,6 +408,15 @@ fn describe(error: rusqlite::Error) -> String {
 
 fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(SCHEMA).map_err(describe)?;
+    for (column, kind) in ADDED_SITE_COLUMNS {
+        let exists = conn
+            .prepare("SELECT 1 FROM pragma_table_info('site_projects') WHERE name = ?1")
+            .and_then(|mut statement| statement.exists([column]))
+            .map_err(describe)?;
+        if !exists {
+            conn.execute_batch(&format!("ALTER TABLE site_projects ADD COLUMN {column} {kind}")).map_err(describe)?;
+        }
+    }
     for (column, kind) in ADDED_IDEA_COLUMNS {
         let exists = conn
             .prepare("SELECT 1 FROM pragma_table_info('ideas') WHERE name = ?1")
@@ -766,13 +816,43 @@ pub fn set_default_skill(conn: &Connection, id: &str) -> Result<(), String> {
     conn.execute("UPDATE skills SET is_default = (id = ?1)", [id]).map(|_| ()).map_err(describe)
 }
 
-/* Offer skills: instructions the agent follows when it drafts offers */
+/* Offer and site skills: named instructions picked when drafting offers or
+   building a lead site. Both tables have the same shape. */
 
-const OFFER_SKILL_COLUMNS: &str = "id, name, content, 0, created_at, updated_at";
+#[derive(Clone, Copy)]
+enum NamedSkills {
+    Offer,
+    Site,
+}
 
-pub fn list_offer_skills(conn: &Connection) -> Result<Vec<Skill>, String> {
+impl NamedSkills {
+    fn table(self) -> &'static str {
+        match self {
+            Self::Offer => "offer_skills",
+            Self::Site => "site_skills",
+        }
+    }
+
+    fn gone(self) -> String {
+        match self {
+            Self::Offer => "This offer skill no longer exists.".into(),
+            Self::Site => "This site skill no longer exists.".into(),
+        }
+    }
+
+    fn id_prefix(self) -> &'static str {
+        match self {
+            Self::Offer => "offer-skill",
+            Self::Site => "site-skill",
+        }
+    }
+}
+
+const NAMED_SKILL_COLUMNS: &str = "id, name, content, 0, created_at, updated_at";
+
+fn list_named(conn: &Connection, kind: NamedSkills) -> Result<Vec<Skill>, String> {
     let mut statement = conn
-        .prepare(&format!("SELECT {OFFER_SKILL_COLUMNS} FROM offer_skills ORDER BY name COLLATE NOCASE, created_at"))
+        .prepare(&format!("SELECT {NAMED_SKILL_COLUMNS} FROM {} ORDER BY name COLLATE NOCASE, created_at", kind.table()))
         .map_err(describe)?;
     let skills = statement
         .query_map([], skill_from_row)
@@ -782,39 +862,88 @@ pub fn list_offer_skills(conn: &Connection) -> Result<Vec<Skill>, String> {
     Ok(skills)
 }
 
-pub fn get_offer_skill(conn: &Connection, id: &str) -> Result<Skill, String> {
-    conn.query_row(&format!("SELECT {OFFER_SKILL_COLUMNS} FROM offer_skills WHERE id = ?1"), [id], skill_from_row)
+fn get_named(conn: &Connection, kind: NamedSkills, id: &str) -> Result<Skill, String> {
+    conn.query_row(&format!("SELECT {NAMED_SKILL_COLUMNS} FROM {} WHERE id = ?1", kind.table()), [id], skill_from_row)
         .map_err(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => "This offer skill no longer exists.".to_string(),
+            rusqlite::Error::QueryReturnedNoRows => kind.gone(),
             other => describe(other),
         })
 }
 
-pub fn create_offer_skill(conn: &Connection, name: &str, content: &str, now: u64) -> Result<Skill, String> {
-    let id = format!("offer-skill-{now}");
+fn create_named(conn: &Connection, kind: NamedSkills, name: &str, content: &str, now: u64) -> Result<Skill, String> {
+    let id = format!("{}-{now}", kind.id_prefix());
     conn.execute(
-        "INSERT INTO offer_skills (id, name, content, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        &format!("INSERT INTO {} (id, name, content, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)", kind.table()),
         params![id, name, content, now as i64],
     )
     .map_err(describe)?;
-    get_offer_skill(conn, &id)
+    get_named(conn, kind, &id)
 }
 
-pub fn update_offer_skill(conn: &Connection, id: &str, name: &str, content: &str, now: u64) -> Result<Skill, String> {
+fn update_named(conn: &Connection, kind: NamedSkills, id: &str, name: &str, content: &str, now: u64) -> Result<Skill, String> {
     let changed = conn
         .execute(
-            "UPDATE offer_skills SET name = ?2, content = ?3, updated_at = ?4 WHERE id = ?1",
+            &format!("UPDATE {} SET name = ?2, content = ?3, updated_at = ?4 WHERE id = ?1", kind.table()),
             params![id, name, content, now as i64],
         )
         .map_err(describe)?;
     if changed == 0 {
-        return Err("This offer skill no longer exists.".into());
+        return Err(kind.gone());
     }
-    get_offer_skill(conn, id)
+    get_named(conn, kind, id)
+}
+
+fn delete_named(conn: &Connection, kind: NamedSkills, id: &str) -> Result<(), String> {
+    conn.execute(&format!("DELETE FROM {} WHERE id = ?1", kind.table()), [id]).map(|_| ()).map_err(describe)
+}
+
+pub fn list_offer_skills(conn: &Connection) -> Result<Vec<Skill>, String> {
+    list_named(conn, NamedSkills::Offer)
+}
+
+pub fn get_offer_skill(conn: &Connection, id: &str) -> Result<Skill, String> {
+    get_named(conn, NamedSkills::Offer, id)
+}
+
+pub fn create_offer_skill(conn: &Connection, name: &str, content: &str, now: u64) -> Result<Skill, String> {
+    create_named(conn, NamedSkills::Offer, name, content, now)
+}
+
+pub fn update_offer_skill(conn: &Connection, id: &str, name: &str, content: &str, now: u64) -> Result<Skill, String> {
+    update_named(conn, NamedSkills::Offer, id, name, content, now)
 }
 
 pub fn delete_offer_skill(conn: &Connection, id: &str) -> Result<(), String> {
-    conn.execute("DELETE FROM offer_skills WHERE id = ?1", [id]).map(|_| ()).map_err(describe)
+    delete_named(conn, NamedSkills::Offer, id)
+}
+
+pub fn list_site_skills(conn: &Connection) -> Result<Vec<Skill>, String> {
+    list_named(conn, NamedSkills::Site)
+}
+
+pub fn get_site_skill(conn: &Connection, id: &str) -> Result<Skill, String> {
+    get_named(conn, NamedSkills::Site, id)
+}
+
+pub fn create_site_skill(conn: &Connection, name: &str, content: &str, now: u64) -> Result<Skill, String> {
+    create_named(conn, NamedSkills::Site, name, content, now)
+}
+
+pub fn update_site_skill(conn: &Connection, id: &str, name: &str, content: &str, now: u64) -> Result<Skill, String> {
+    update_named(conn, NamedSkills::Site, id, name, content, now)
+}
+
+pub fn delete_site_skill(conn: &Connection, id: &str) -> Result<(), String> {
+    delete_named(conn, NamedSkills::Site, id)
+}
+
+/// Gives the Sites page its first skill when there is none: `content` is
+/// the site builder prompt saved by earlier versions, or the built-in one.
+pub fn seed_site_skills(conn: &Connection, content: &str, now: u64) -> Result<(), String> {
+    if !list_site_skills(conn)?.is_empty() {
+        return Ok(());
+    }
+    create_site_skill(conn, "Site builder", content, now).map(|_| ())
 }
 
 pub fn channel_skills(conn: &Connection) -> Result<Vec<ChannelSkill>, String> {
@@ -844,6 +973,224 @@ pub fn set_channel_skill(conn: &Connection, channel_id: &str, skill_id: Option<&
     }
     .map(|_| ())
     .map_err(describe)
+}
+
+/* Lead sites */
+
+/// A prototype site for a Queue lead. Its files live in
+/// `<data folder>/sites/<slug>`, so moving the data folder moves them too.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Site {
+    pub id: String,
+    pub lead_key: String,
+    pub name: String,
+    pub website: String,
+    pub slug: String,
+    /// The lead as the Queue showed it (JSON of `sites::LeadInfo`).
+    #[serde(skip)]
+    pub lead: String,
+    pub provider: Option<String>,
+    pub status: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    /// "owner/name" of the GitHub repository, once pushed.
+    pub github_repo: Option<String>,
+    pub github_url: Option<String>,
+    /// The commit last pushed to GitHub.
+    pub pushed_commit: Option<String>,
+    pub pushed_at: Option<u64>,
+    /// The Vercel project linked to the repository, once deployed.
+    pub vercel_project_id: Option<String>,
+    pub vercel_project_name: Option<String>,
+    /// The live production address.
+    pub vercel_url: Option<String>,
+    /// The site skill last used to build it.
+    pub skill_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteMessage {
+    pub id: i64,
+    pub site_id: String,
+    /// "user" or "assistant".
+    pub role: String,
+    pub content: String,
+    pub provider: Option<String>,
+    /// The commit the agent's changes were saved in, if it changed files.
+    pub commit_hash: Option<String>,
+    pub created_at: u64,
+}
+
+const SITE_COLUMNS: &str =
+    "id, lead_key, name, website, slug, lead, provider, status, created_at, updated_at, github_repo, github_url, pushed_commit, pushed_at, \
+     vercel_project_id, vercel_project_name, vercel_url, skill_id";
+
+fn site_from_row(row: &Row) -> rusqlite::Result<Site> {
+    Ok(Site {
+        id: row.get(0)?,
+        lead_key: row.get(1)?,
+        name: row.get(2)?,
+        website: row.get(3)?,
+        slug: row.get(4)?,
+        lead: row.get(5)?,
+        provider: row.get(6)?,
+        status: row.get(7)?,
+        created_at: row.get::<_, i64>(8)? as u64,
+        updated_at: row.get::<_, i64>(9)? as u64,
+        github_repo: row.get(10)?,
+        github_url: row.get(11)?,
+        pushed_commit: row.get(12)?,
+        pushed_at: row.get::<_, Option<i64>>(13)?.map(|at| at as u64),
+        vercel_project_id: row.get(14)?,
+        vercel_project_name: row.get(15)?,
+        vercel_url: row.get(16)?,
+        skill_id: row.get(17)?,
+    })
+}
+
+pub fn insert_site(conn: &Connection, site: &Site) -> Result<(), String> {
+    conn.execute(
+        &format!("INSERT INTO site_projects ({SITE_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"),
+        params![
+            site.id,
+            site.lead_key,
+            site.name,
+            site.website,
+            site.slug,
+            site.lead,
+            site.provider,
+            site.status,
+            site.created_at as i64,
+            site.updated_at as i64,
+            site.github_repo,
+            site.github_url,
+            site.pushed_commit,
+            site.pushed_at.map(|at| at as i64),
+            site.vercel_project_id,
+            site.vercel_project_name,
+            site.vercel_url,
+            site.skill_id,
+        ],
+    )
+    .map(|_| ())
+    .map_err(describe)
+}
+
+/// Newest activity first.
+pub fn list_sites(conn: &Connection) -> Result<Vec<Site>, String> {
+    let mut statement = conn
+        .prepare(&format!("SELECT {SITE_COLUMNS} FROM site_projects ORDER BY updated_at DESC"))
+        .map_err(describe)?;
+    let rows = statement.query_map([], site_from_row).map_err(describe)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(describe)
+}
+
+pub fn get_site(conn: &Connection, id: &str) -> Result<Site, String> {
+    conn.query_row(&format!("SELECT {SITE_COLUMNS} FROM site_projects WHERE id = ?1"), [id], site_from_row)
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => "That site no longer exists.".to_string(),
+            other => describe(other),
+        })
+}
+
+pub fn site_for_lead(conn: &Connection, lead_key: &str) -> Result<Option<Site>, String> {
+    match conn.query_row(&format!("SELECT {SITE_COLUMNS} FROM site_projects WHERE lead_key = ?1"), [lead_key], site_from_row) {
+        Ok(site) => Ok(Some(site)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(error) => Err(describe(error)),
+    }
+}
+
+pub fn delete_site(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM site_messages WHERE site_id = ?1", [id]).map_err(describe)?;
+    conn.execute("DELETE FROM site_projects WHERE id = ?1", [id]).map_err(describe)?;
+    Ok(())
+}
+
+/// Remembers the GitHub repository made for the site (saved before the first
+/// push, so a failed push can be retried without making another).
+pub fn set_site_repo(conn: &Connection, id: &str, repo: &str, url: &str) -> Result<(), String> {
+    conn.execute("UPDATE site_projects SET github_repo = ?2, github_url = ?3 WHERE id = ?1", params![id, repo, url])
+        .map(|_| ())
+        .map_err(describe)
+}
+
+/// Remembers what was pushed to GitHub, and marks the site as published there.
+pub fn set_site_pushed(conn: &Connection, id: &str, commit: &str, now: u64) -> Result<(), String> {
+    conn.execute(
+        "UPDATE site_projects SET pushed_commit = ?2, pushed_at = ?3, updated_at = ?3, status = 'pushed' WHERE id = ?1",
+        params![id, commit, now as i64],
+    )
+    .map(|_| ())
+    .map_err(describe)
+}
+
+/// Remembers the Vercel project made for the site and, once known, its live address.
+pub fn set_site_vercel(conn: &Connection, id: &str, project_id: &str, project_name: &str, url: Option<&str>) -> Result<(), String> {
+    conn.execute(
+        "UPDATE site_projects SET vercel_project_id = ?2, vercel_project_name = ?3, vercel_url = COALESCE(?4, vercel_url) WHERE id = ?1",
+        params![id, project_id, project_name, url],
+    )
+    .map(|_| ())
+    .map_err(describe)
+}
+
+/// Marks the site as just worked on, remembering the agent and skill used.
+pub fn touch_site(conn: &Connection, id: &str, provider: Option<&str>, skill_id: Option<&str>, now: u64) -> Result<(), String> {
+    conn.execute(
+        "UPDATE site_projects SET updated_at = ?2, provider = COALESCE(?3, provider), skill_id = COALESCE(?4, skill_id) WHERE id = ?1",
+        params![id, now as i64, provider, skill_id],
+    )
+    .map(|_| ())
+    .map_err(describe)
+}
+
+pub fn add_site_message(
+    conn: &Connection,
+    site_id: &str,
+    role: &str,
+    content: &str,
+    provider: Option<&str>,
+    commit_hash: Option<&str>,
+    now: u64,
+) -> Result<SiteMessage, String> {
+    conn.execute(
+        "INSERT INTO site_messages (site_id, role, content, provider, commit_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![site_id, role, content, provider, commit_hash, now as i64],
+    )
+    .map_err(describe)?;
+    Ok(SiteMessage {
+        id: conn.last_insert_rowid(),
+        site_id: site_id.to_string(),
+        role: role.to_string(),
+        content: content.to_string(),
+        provider: provider.map(str::to_string),
+        commit_hash: commit_hash.map(str::to_string),
+        created_at: now,
+    })
+}
+
+/// Oldest first, as the chat shows them.
+pub fn site_messages(conn: &Connection, site_id: &str) -> Result<Vec<SiteMessage>, String> {
+    let mut statement = conn
+        .prepare("SELECT id, site_id, role, content, provider, commit_hash, created_at FROM site_messages WHERE site_id = ?1 ORDER BY id")
+        .map_err(describe)?;
+    let rows = statement
+        .query_map([site_id], |row| {
+            Ok(SiteMessage {
+                id: row.get(0)?,
+                site_id: row.get(1)?,
+                role: row.get(2)?,
+                content: row.get(3)?,
+                provider: row.get(4)?,
+                commit_hash: row.get(5)?,
+                created_at: row.get::<_, i64>(6)? as u64,
+            })
+        })
+        .map_err(describe)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(describe)
 }
 
 /* App settings */
@@ -1537,6 +1884,75 @@ mod tests {
 
         let (idea, previous) = set_idea_image(&conn, "a", None).unwrap();
         assert_eq!((idea.image_file, previous.as_deref()), (None, Some("a-1.png")));
+    }
+
+    #[test]
+    fn site_skills_are_seeded_once_and_kept_apart_from_offer_skills() {
+        let conn = memory_db();
+        seed_site_skills(&conn, "Saved prompt", 1).unwrap();
+        seed_site_skills(&conn, "Other prompt", 2).unwrap();
+        let skills = list_site_skills(&conn).unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!((skills[0].name.as_str(), skills[0].content.as_str()), ("Site builder", "Saved prompt"));
+
+        let landing = create_site_skill(&conn, "Landing page", "One page only", 3).unwrap();
+        assert!(landing.id.starts_with("site-skill-"));
+        update_site_skill(&conn, &landing.id, "Landing", "One page", 4).unwrap();
+        assert_eq!(get_site_skill(&conn, &landing.id).unwrap().content, "One page");
+        assert!(list_offer_skills(&conn).unwrap().is_empty());
+
+        delete_site_skill(&conn, &landing.id).unwrap();
+        assert_eq!(get_site_skill(&conn, &landing.id).unwrap_err(), "This site skill no longer exists.");
+    }
+
+    #[test]
+    fn sites_and_their_messages_round_trip() {
+        let conn = memory_db();
+        let site = Site {
+            id: "site-1".into(),
+            lead_key: "lead:4".into(),
+            name: "Acme".into(),
+            website: "acme.test".into(),
+            slug: "acme".into(),
+            lead: "{}".into(),
+            provider: None,
+            status: "draft".into(),
+            created_at: 1,
+            updated_at: 1,
+            github_repo: None,
+            github_url: None,
+            pushed_commit: None,
+            pushed_at: None,
+            vercel_project_id: None,
+            vercel_project_name: None,
+            vercel_url: None,
+            skill_id: None,
+        };
+        insert_site(&conn, &site).unwrap();
+        assert_eq!(site_for_lead(&conn, "lead:4").unwrap(), Some(site.clone()));
+        assert!(insert_site(&conn, &Site { id: "site-2".into(), slug: "acme-2".into(), ..site.clone() }).is_err());
+
+        add_site_message(&conn, "site-1", "user", "Make it blue", None, None, 2).unwrap();
+        add_site_message(&conn, "site-1", "assistant", "Done", Some("claude"), Some("abc1234"), 3).unwrap();
+        touch_site(&conn, "site-1", Some("claude"), Some("site-skill-1"), 3).unwrap();
+        set_site_repo(&conn, "site-1", "me/acme-site", "https://github.com/me/acme-site").unwrap();
+        set_site_pushed(&conn, "site-1", "abc1234", 4).unwrap();
+        let pushed = get_site(&conn, "site-1").unwrap();
+        assert_eq!(
+            (pushed.github_repo.as_deref(), pushed.pushed_commit.as_deref(), pushed.pushed_at, pushed.status.as_str()),
+            (Some("me/acme-site"), Some("abc1234"), Some(4), "pushed")
+        );
+        set_site_vercel(&conn, "site-1", "prj_1", "acme-site", None).unwrap();
+        set_site_vercel(&conn, "site-1", "prj_1", "acme-site", Some("https://acme-site.vercel.app")).unwrap();
+        set_site_vercel(&conn, "site-1", "prj_1", "acme-site", None).unwrap();
+        assert_eq!(get_site(&conn, "site-1").unwrap().vercel_url.as_deref(), Some("https://acme-site.vercel.app"));
+        let messages = site_messages(&conn, "site-1").unwrap();
+        assert_eq!(messages.iter().map(|m| m.role.as_str()).collect::<Vec<_>>(), ["user", "assistant"]);
+        assert_eq!(get_site(&conn, "site-1").unwrap().provider.as_deref(), Some("claude"));
+
+        delete_site(&conn, "site-1").unwrap();
+        assert!(list_sites(&conn).unwrap().is_empty());
+        assert!(site_messages(&conn, "site-1").unwrap().is_empty());
     }
 
     #[test]

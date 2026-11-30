@@ -246,6 +246,129 @@ export interface ChannelSkill {
 
 export type ImageProvider = "gemini" | "openai";
 
+/** The lead a site is built for, as the Queue shows it. */
+export interface SiteLead {
+  /** "lead:12" or "prospect:7": one site per Queue item. */
+  key: string;
+  name: string;
+  website: string;
+  category: string | null;
+  location: string | null;
+  phone: string | null;
+  email: string | null;
+  description: string | null;
+}
+
+/** A prototype website for a lead, built in a chat with the AI agent. */
+export interface Site {
+  id: string;
+  leadKey: string;
+  name: string;
+  website: string;
+  slug: string;
+  provider: string | null;
+  status: string;
+  createdAt: number;
+  updatedAt: number;
+  /** "owner/name" of the GitHub repository, once made. */
+  githubRepo: string | null;
+  githubUrl: string | null;
+  /** The commit last pushed to GitHub. */
+  pushedCommit: string | null;
+  pushedAt: number | null;
+  /** The Vercel project linked to the repository, once deployed. */
+  vercelProjectId: string | null;
+  vercelProjectName: string | null;
+  /** The live production address. */
+  vercelUrl: string | null;
+  /** The site skill last used to build it. */
+  skillId: string | null;
+}
+
+export interface SiteMessage {
+  id: number;
+  siteId: string;
+  role: "user" | "assistant";
+  content: string;
+  provider: string | null;
+  /** The version the agent's changes were saved as, if it changed files. */
+  commitHash: string | null;
+  createdAt: number;
+}
+
+/** One saved version (git commit) of a site. */
+export interface SiteVersion {
+  hash: string;
+  subject: string;
+  createdAt: number;
+}
+
+export interface SiteDetail {
+  site: Site;
+  messages: SiteMessage[];
+  versions: SiteVersion[];
+  /** Set while the preview server runs. */
+  previewUrl: string | null;
+  folder: string;
+  /** Versions made since the last push to GitHub. */
+  unpushed: number;
+}
+
+/** What Settings shows about the Vercel connection; the token stays in the backend. */
+export interface VercelStatus {
+  configured: boolean;
+  username: string | null;
+  teamId: string | null;
+  teamName: string | null;
+  tokenHint: string | null;
+}
+
+export interface VercelAccount {
+  username: string;
+  teams: { id: string; name: string }[];
+}
+
+/** One Vercel production deployment of a site. */
+export interface VercelDeployment {
+  id: string;
+  /** QUEUED, INITIALIZING, BUILDING, READY, ERROR or CANCELED. */
+  state: string;
+  url: string | null;
+  /** The project's live address, once the deployment is ready. */
+  productionUrl: string | null;
+  createdAt: number | null;
+  /** The deployment's page on vercel.com, with its build logs. */
+  inspectorUrl: string | null;
+}
+
+/** Whether the gh CLI can be used to publish. */
+export interface GithubStatus {
+  installed: boolean;
+  login: string | null;
+  problem: string | null;
+}
+
+export interface SiteTurn {
+  detail: SiteDetail;
+  /** Tools the agent was refused; allow them and send again. */
+  denied: string[];
+}
+
+/** Where the database (skills, prompts, settings, ideas) and images live. */
+export interface DataLocation {
+  path: string;
+  defaultPath: string;
+  isDefault: boolean;
+  /** False when the folder is gone, say on a drive that is not connected. */
+  reachable: boolean;
+}
+
+/** copy: refused when the folder already has a database; replace: overwrite it; useExisting: switch to it. */
+export type DataMoveMode = "copy" | "replace" | "useExisting";
+
+/** Error text from changeDataLocation when the picked folder already holds a database. */
+export const TARGET_HAS_DATABASE = "TARGET_HAS_DATABASE";
+
 export interface ImageApiStatus {
   provider: ImageProvider;
   model: string;
@@ -584,6 +707,11 @@ export const api = {
   updateOfferSkill: (id: string, name: string, content: string) => invoke<Skill>("update_offer_skill", { id, name, content }),
   deleteOfferSkill: (id: string) => invoke<void>("delete_offer_skill", { id }),
   offerSkillTemplate: () => invoke<string>("offer_skill_template"),
+  listSiteSkills: () => invoke<Skill[]>("list_site_skills"),
+  createSiteSkill: (name: string, content: string) => invoke<Skill>("create_site_skill", { name, content }),
+  updateSiteSkill: (id: string, name: string, content: string) => invoke<Skill>("update_site_skill", { id, name, content }),
+  deleteSiteSkill: (id: string) => invoke<void>("delete_site_skill", { id }),
+  siteSkillTemplate: () => invoke<string>("site_skill_template"),
   listChannelSkills:() => invoke<ChannelSkill[]>("list_channel_skills"),
   setChannelSkill: (channelId: string, skillId: string | null) => invoke<void>("set_channel_skill", { channelId, skillId }),
   getImageApi: () => invoke<ImageApiStatus>("get_image_api"),
@@ -591,6 +719,32 @@ export const api = {
     invoke<ImageApiStatus>("save_image_api", { provider, model, apiKey }),
   removeImageApi: () => invoke<ImageApiStatus>("remove_image_api"),
   testImageApi: () => invoke<string>("test_image_api"),
+  getDataLocation: () => invoke<DataLocation>("get_data_location"),
+  pickDataFolder: () => invoke<string | null>("pick_data_folder"),
+  changeDataLocation: (path: string, mode: DataMoveMode) => invoke<DataLocation>("change_data_location", { path, mode }),
+  openDataFolder: () => invoke<void>("open_data_folder"),
+  listSites: () => invoke<Site[]>("list_sites"),
+  getSite: (id: string) => invoke<SiteDetail>("get_site", { id }),
+  createSite: (lead: SiteLead) => invoke<Site>("create_site", { lead }),
+  deleteSite: (id: string) => invoke<void>("delete_site", { id }),
+  sendSiteMessage: (id: string, provider: string, skillId: string | null, message: string) =>
+    invoke<SiteTurn>("send_site_message", { id, provider, skillId, message }),
+  startSitePreview: (id: string) => invoke<string>("start_site_preview", { id }),
+  stopSitePreview: (id: string) => invoke<void>("stop_site_preview", { id }),
+  restoreSiteVersion: (id: string, hash: string) => invoke<SiteDetail>("restore_site_version", { id, hash }),
+  openSiteFolder: (id: string) => invoke<void>("open_site_folder", { id }),
+  githubStatus: () => invoke<GithubStatus>("github_status"),
+  getVercel: () => invoke<VercelStatus>("get_vercel"),
+  /** A blank token checks the saved one. */
+  checkVercelToken: (token: string | null) => invoke<VercelAccount>("check_vercel_token", { token }),
+  /** A blank token keeps the saved one; no team means the personal account. */
+  saveVercel: (token: string | null, teamId: string | null) => invoke<VercelStatus>("save_vercel", { token, teamId }),
+  removeVercel: () => invoke<VercelStatus>("remove_vercel"),
+  deploySite: (id: string) => invoke<VercelDeployment>("deploy_site", { id }),
+  siteDeployment: (id: string) => invoke<VercelDeployment | null>("site_deployment", { id }),
+  /** Progress arrives as `site-publish` events. `repoName` is only used on the first publish. */
+  publishSite: (id: string, repoName: string | null, isPrivate: boolean) =>
+    invoke<SiteDetail>("publish_site", { id, repoName, private: isPrivate }),
   ideaImage: (id: string) => invoke<string | null>("idea_image", { id }),
   setIdeaImage: (id: string, dataUrl: string) => invoke<Idea>("set_idea_image", { id, dataUrl }),
   removeIdeaImage: (id: string) => invoke<Idea>("remove_idea_image", { id }),

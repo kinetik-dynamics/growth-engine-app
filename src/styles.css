@@ -747,6 +747,7 @@ textarea.input.prose { font-family: inherit; font-size: 14px; }
 .st-pill { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px; font-size: 10px; font-weight: 600; border: 1px solid #e5e7eb; background: #fff; color: #4b5563; }
 .st-pill.ok { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
 .st-pill.info { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+.st-pill.warn { background: #fffbeb; border-color: #fde68a; color: #b45309; }
 .st-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 12px; border-top: 1px solid #f3f4f6; }
 .st-label { font-size: 11px; font-weight: 600; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em; margin-right: 4px; }
 .st-hint { font-size: 12px; color: #6b7280; }
@@ -910,6 +911,7 @@ textarea.input.prose { font-family: inherit; font-size: 14px; }
 
 /* Write post page (mirrors the web app's composer) */
 .main:has(.wp) { overflow: hidden; }
+.main:has(.sb) { overflow: hidden; }
 .wp { height: 100%; display: flex; flex-direction: column; background: #f9fafb; }
 .wp-header { min-height: 56px; border-bottom: 1px solid #e5e7eb; padding: 8px 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; background: #fff; flex: none; }
 .wp-header-left { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }

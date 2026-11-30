@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.astro/
+.vercel/
+# Made by Growth Engine for the AI agent and the preview; not part of the site.
+_source/
+.dev.log

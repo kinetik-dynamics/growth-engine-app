@@ -10,8 +10,9 @@ import RefreshControls from "../components/RefreshControls.vue";
 import SearchRunPicker from "../components/SearchRunPicker.vue";
 import ResearchLeadsView from "./ResearchLeadsView.vue";
 import { createAutoRefresh } from "../autoRefresh";
+import { openSiteId } from "../sitesNav";
 
-const emit = defineEmits<{ openSettings: [] }>();
+const emit = defineEmits<{ openSettings: []; openSite: [] }>();
 
 /** The research page replaces the queue while it is open. */
 const researching = ref(false);
@@ -96,6 +97,48 @@ function inRun(item: QueueItem) {
 
 function keyOf(item: Pick<QueueItem, "id" | "type">) {
   return `${item.type}-${item.id}`;
+}
+
+/* Lead sites: a prototype of a better website for the lead, built on the Sites page */
+const siteByLead = ref<Record<string, string>>({});
+const startingSite = ref<string | null>(null);
+const siteError = ref("");
+
+function siteKey(item: Pick<QueueItem, "id" | "type">) {
+  return `${item.type}:${item.id}`;
+}
+
+async function loadSites() {
+  try {
+    siteByLead.value = Object.fromEntries((await api.listSites()).map((site) => [site.leadKey, site.id]));
+  } catch {
+    // The button still works; it finds an existing site when pressed.
+  }
+}
+
+async function buildSite(item: QueueItem) {
+  const website = item.website || item.company_domain;
+  if (!website) return;
+  siteError.value = "";
+  startingSite.value = keyOf(item);
+  try {
+    const site = await api.createSite({
+      key: siteKey(item),
+      name: item.company_name || primaryLabel(item),
+      website,
+      category: item.category,
+      location: item.location,
+      phone: item.phone,
+      email: item.email,
+      description: item.description || item.company_details,
+    });
+    openSiteId.value = site.id;
+    emit("openSite");
+  } catch (caught) {
+    siteError.value = errorMessage(caught);
+  } finally {
+    startingSite.value = null;
+  }
 }
 
 async function load() {
@@ -232,6 +275,7 @@ function onKeyDown(event: KeyboardEvent) {
 
 onMounted(() => {
   load();
+  loadSites();
   autoRefresh.start();
   window.addEventListener("keydown", onKeyDown);
 });
@@ -467,8 +511,22 @@ onUnmounted(() => {
               <button v-if="selected.maps_url" type="button" class="ld-btn-primary" @click="openUrl(selected.maps_url)">
                 Google Maps <Icon name="externalLink" :size="12" />
               </button>
+              <button
+                v-if="selected.website || selected.company_domain"
+                type="button"
+                class="ld-btn-outline"
+                :disabled="startingSite !== null"
+                :title="siteByLead[siteKey(selected)] ? 'Open the prototype site for this lead' : 'Read their website and start a better prototype with the AI agent'"
+                @click="buildSite(selected)"
+              >
+                <span v-if="startingSite === keyOf(selected)" class="spinner"></span>
+                <Icon v-else name="globe" :size="12" />
+                {{ startingSite === keyOf(selected) ? "Reading their site…" : siteByLead[siteKey(selected)] ? "Open site" : "Build site" }}
+              </button>
             </div>
           </div>
+
+          <div v-if="siteError" class="alert alert-error" role="alert">{{ siteError }}</div>
 
           <div v-if="selected.type === 'lead' && !selected.enriched_at" class="ld-banner">
             <Icon name="sparkles" :size="14" style="margin-top: 2px; color: #d97706" />
