@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage, type PublishChannel, type Session, type SitePost } from "../api";
-import { CONNECTIONS_PATH, channelLabel, friendlyDate, todayLocalDate } from "../publish";
+import { CONNECTIONS_PATH, channelLabel, friendlyDate, isScheduledPost, isSentPost, todayLocalDate } from "../publish";
 import Icon from "../components/Icon.vue";
 import PlatformIcon from "../components/PlatformIcon.vue";
 import PostCard from "../components/PostCard.vue";
@@ -11,7 +11,7 @@ import PublishCalendar from "../components/PublishCalendar.vue";
 import RefreshControls from "../components/RefreshControls.vue";
 import { createAutoRefresh } from "../autoRefresh";
 
-type Tab = "queue" | "calendar" | "drafts" | "approvals" | "sent";
+type Tab = "scheduled" | "calendar" | "drafts" | "approvals" | "sent";
 
 const props = defineProps<{ session: Session }>();
 
@@ -21,7 +21,7 @@ function openSite(path: string) {
 }
 
 const TABS: { id: Tab; label: string }[] = [
-  { id: "queue", label: "Queue" },
+  { id: "scheduled", label: "Scheduled" },
   { id: "calendar", label: "Calendar" },
   { id: "drafts", label: "Drafts" },
   { id: "approvals", label: "Approvals" },
@@ -32,7 +32,7 @@ const channels = ref<PublishChannel[]>([]);
 const posts = ref<SitePost[] | null>(null);
 const error = ref("");
 const busy = ref(false);
-const tab = ref<Tab>("queue");
+const tab = ref<Tab>("scheduled");
 const selectedChannelId = ref("all");
 const drawerPostId = ref<string | null>(null);
 const today = ref(todayLocalDate());
@@ -65,10 +65,11 @@ const inChannel = computed(() => allPosts.value.filter((p) => selectedChannelId.
 
 const drafts = computed(() => inChannel.value.filter((p) => p.status === "Draft"));
 const approvals = computed(() => inChannel.value.filter((p) => p.status === "Needs approval"));
-const sent = computed(() => inChannel.value.filter((p) => p.status === "Sent" || p.status === "Failed"));
+const scheduled = computed(() => inChannel.value.filter(isScheduledPost));
+const sent = computed(() => inChannel.value.filter(isSentPost));
 
 const tabCounts = computed<Record<Tab, number>>(() => ({
-  queue: inChannel.value.filter((p) => p.status === "Scheduled").length,
+  scheduled: scheduled.value.length,
   calendar: 0,
   drafts: drafts.value.length,
   approvals: approvals.value.length,
@@ -76,21 +77,21 @@ const tabCounts = computed<Record<Tab, number>>(() => ({
 }));
 
 function queuedIn(channelId: string) {
-  return allPosts.value.filter((p) => p.channelId === channelId && p.status === "Scheduled").length;
+  return allPosts.value.filter((p) => p.channelId === channelId && isScheduledPost(p)).length;
 }
-const totalQueued = computed(() => allPosts.value.filter((p) => p.status === "Scheduled").length);
+const totalQueued = computed(() => allPosts.value.filter(isScheduledPost).length);
 
 /** Scheduled posts grouped by day, soonest first; days before today are marked overdue. */
 const queueGroups = computed(() => {
-  const scheduled = inChannel.value
-    .filter((p) => p.status === "Scheduled" && p.scheduledDate)
-    .sort((a, b) => `${a.scheduledDate} ${a.scheduledTime ?? "12:00"}`.localeCompare(`${b.scheduledDate} ${b.scheduledTime ?? "12:00"}`));
+  // Undated posts sort last ("~" after any date) so the list matches the tab count.
+  const sortKey = (p: SitePost) => (p.scheduledDate ? `${p.scheduledDate} ${p.scheduledTime ?? "12:00"}` : "~");
+  const ordered = [...scheduled.value].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
   const groups: { date: string; label: string; posts: SitePost[] }[] = [];
-  for (const post of scheduled) {
-    const date = post.scheduledDate as string;
+  for (const post of ordered) {
+    const date = post.scheduledDate ?? "";
     let group = groups[groups.length - 1];
     if (!group || group.date !== date) {
-      const label = date < today.value ? `Overdue · ${friendlyDate(date, today.value)}` : friendlyDate(date, today.value);
+      const label = !date ? "No date set" : date < today.value ? `Overdue · ${friendlyDate(date, today.value)}` : friendlyDate(date, today.value);
       group = { date, label, posts: [] };
       groups.push(group);
     }
@@ -194,15 +195,15 @@ onUnmounted(() => autoRefresh.stop());
         </div>
 
         <template v-else-if="posts">
-          <!-- Queue -->
-          <div v-if="tab === 'queue'" class="pub-section">
+          <!-- Scheduled -->
+          <div v-if="tab === 'scheduled'" class="pub-section">
             <div v-if="selectedChannel?.isPaused" class="pub-banner-paused">
               <b>Queue is paused for {{ selectedChannel.name }}.</b>
               <span>Posts will stay queued and will not publish until resumed.</span>
             </div>
             <div v-if="!queueGroups.length" class="pub-empty">
               <Icon name="clock" :size="32" />
-              <p class="pub-empty-title">Nothing in the queue</p>
+              <p class="pub-empty-title">Nothing scheduled</p>
               <p>Write a post from an idea and press Send to schedule it here.</p>
             </div>
             <div class="pub-days">

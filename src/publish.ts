@@ -4,8 +4,19 @@ export const CONNECTIONS_PATH = "/settings/connections_destinations";
 
 /** The web app's Publish tab that holds this post and its actions. */
 export function publishTabPath(post: SitePost) {
-  const tab = { Scheduled: "queue", Draft: "drafts", "Needs approval": "approvals" }[post.status as string] ?? "sent";
+  // "queue" is the web app's own tab id for scheduled posts.
+  const tab = isScheduledPost(post) ? "queue" : isSentPost(post) ? "sent" : post.status === "Draft" ? "drafts" : "approvals";
   return `/publish?tab=${tab}`;
+}
+
+/** A post that has left the queue: delivered or failed. A send time or platform id counts even if the status lags behind. */
+export function isSentPost(post: SitePost) {
+  return post.status === "Sent" || post.status === "Failed" || !!post.sentAt || !!post.platformPostId;
+}
+
+/** A post still waiting in the queue (including one being published right now). */
+export function isScheduledPost(post: SitePost) {
+  return (post.status === "Scheduled" || post.status === "Publishing") && !isSentPost(post);
 }
 
 /** Posts are written and edited on their idea's Write post page. */
