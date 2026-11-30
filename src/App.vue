@@ -17,6 +17,7 @@ import Icon from "./components/Icon.vue";
 import type { IconName } from "./icons";
 import { checkForUpdate, updateAvailable, updateChecking, updateInstalling } from "./updater";
 import { startOverviewTimer, stopOverviewTimer } from "./overviewStore";
+import { settingsUnsaved } from "./settingsNav";
 
 type Page = "overview" | "offers" | "icps" | "proof" | "queue" | "pipeline" | "sites" | "ideas" | "publish" | "settings";
 
@@ -60,6 +61,14 @@ onMounted(async () => {
   checkForUpdate();
 });
 
+/** Changes page, asking first when Settings has unsaved skill or prompt edits. */
+function go(next: Page) {
+  if (page.value === "settings" && next !== "settings" && settingsUnsaved.value) {
+    if (!window.confirm("You have unsaved changes to a skill or prompt in Settings. Leave without saving them?")) return;
+  }
+  page.value = next;
+}
+
 async function signOut() {
   try {
     await api.logout();
@@ -94,7 +103,7 @@ async function signOut() {
             class="nav-item"
             :class="{ active: page === item.id }"
             :aria-current="page === item.id ? 'page' : undefined"
-            @click="page = item.id"
+            @click="go(item.id)"
           >
             <Icon class="nav-icon" :name="PAGE_ICONS[item.id]" :stroke="1.5" />
             <span>{{ item.label }}</span>
