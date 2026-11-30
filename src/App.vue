@@ -34,6 +34,9 @@ const PAGE_ICONS: Record<Page, IconName> = {
   settings: "settings",
 };
 
+/** How often an open app looks for a new release. */
+const UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+
 const NAV: { title: string | null; items: { id: Page; label: string }[] }[] = [
   { title: null, items: [{ id: "overview", label: "Overview" }] },
   { title: "Brain", items: [{ id: "offers", label: "Offers" }, { id: "icps", label: "ICPs" }, { id: "proof", label: "Proof" }] },
@@ -59,6 +62,8 @@ onMounted(async () => {
     loading.value = false;
   }
   checkForUpdate();
+  // The app often stays open for days: look for a new release every few hours too.
+  window.setInterval(checkForUpdate, UPDATE_CHECK_EVERY_MS);
 });
 
 /** Changes page, asking first when Settings has unsaved skill or prompt edits. */
