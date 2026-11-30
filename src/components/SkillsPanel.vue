@@ -5,12 +5,40 @@ import { channelsFor } from "../channels";
 import Icon from "./Icon.vue";
 import PlatformIcon from "./PlatformIcon.vue";
 
-const props = defineProps<{ websiteUrl: string | null; kind?: "idea" | "offer" }>();
+const props = defineProps<{ websiteUrl: string | null; kind?: "idea" | "offer" | "site" }>();
 /** Tells Settings whether an edit is unsaved, for its side panel. */
 const emit = defineEmits<{ dirty: [dirty: boolean]; count: [count: number] }>();
 
-const isOffer = computed(() => props.kind === "offer");
-const label = computed(() => (isOffer.value ? "Offer skills" : "Idea skills"));
+/** Offer and site skills are plain named skills: no default, no channels. */
+const isOffer = computed(() => props.kind === "offer" || props.kind === "site");
+const NAMED = {
+  offer: {
+    label: "Offer skills",
+    list: api.listOfferSkills,
+    create: api.createOfferSkill,
+    update: api.updateOfferSkill,
+    remove: api.deleteOfferSkill,
+    template: api.offerSkillTemplate,
+    saved: "Skill saved. Pick it when you generate offers.",
+    newHint: "Name it and write the instructions the agent follows when drafting offers.",
+    intro: "Instructions the AI agent follows when it drafts offers. Pick one on the Generate offers page.",
+    empty: "Create one to tell the agent how to draft offers.",
+  },
+  site: {
+    label: "Site skills",
+    list: api.listSiteSkills,
+    create: api.createSiteSkill,
+    update: api.updateSiteSkill,
+    remove: api.deleteSiteSkill,
+    template: api.siteSkillTemplate,
+    saved: "Skill saved. Pick it on the Sites page, next to the AI agent.",
+    newHint: "Name it and write how the agent should design and build lead sites.",
+    intro: "How the AI agent designs and builds lead sites. Pick one on the Sites page, next to the AI agent; each chat turn uses it.",
+    empty: "Create one to tell the agent how to build lead sites.",
+  },
+};
+const named = computed(() => NAMED[props.kind === "site" ? "site" : "offer"]);
+const label = computed(() => (isOffer.value ? named.value.label : "Idea skills"));
 const channels = channelsFor(props.websiteUrl);
 
 const skills = ref<Skill[] | null>(null);
@@ -40,7 +68,7 @@ async function load() {
   error.value = "";
   try {
     if (isOffer.value) {
-      skills.value = await api.listOfferSkills();
+      skills.value = await named.value.list();
     } else {
       [skills.value, channelSkills.value] = await Promise.all([api.listSkills(), api.listChannelSkills()]);
     }
@@ -108,7 +136,7 @@ async function startNew() {
 
 async function useTemplate() {
   try {
-    content.value = await (isOffer.value ? api.offerSkillTemplate() : api.skillTemplate());
+    content.value = await (isOffer.value ? named.value.template() : api.skillTemplate());
     onInput();
   } catch (caught) {
     error.value = errorMessage(caught);
@@ -136,14 +164,14 @@ async function save() {
     const id = editing.value as string;
     const skill = isOffer.value
       ? id === "new"
-        ? await api.createOfferSkill(name.value, content.value)
-        : await api.updateOfferSkill(id, name.value, content.value)
+        ? await named.value.create(name.value, content.value)
+        : await named.value.update(id, name.value, content.value)
       : id === "new"
         ? await api.createSkill(name.value, content.value)
         : await api.updateSkill(id, name.value, content.value);
     await load();
     open(skill);
-    notice.value = isOffer.value ? "Skill saved. Pick it when you generate offers." : "Skill saved. The next plan uses it.";
+    notice.value = isOffer.value ? named.value.saved : "Skill saved. The next plan uses it.";
   } catch (caught) {
     error.value = errorMessage(caught);
   } finally {
@@ -167,7 +195,7 @@ async function remove() {
   if (!editingSkill.value) return;
   error.value = "";
   try {
-    await (isOffer.value ? api.deleteOfferSkill(editingSkill.value.id) : api.deleteSkill(editingSkill.value.id));
+    await (isOffer.value ? named.value.remove(editingSkill.value.id) : api.deleteSkill(editingSkill.value.id));
     await load();
     close(true);
   } catch (caught) {
@@ -188,7 +216,7 @@ defineExpose({ dirty });
       </button>
       <div class="sk-editor-title">
         <h2>{{ editing === "new" ? "New skill" : saved.name }}</h2>
-        <p>{{ editing === "new" ? (isOffer ? "Name it and write the instructions the agent follows when drafting offers." : "Name it and write the instructions the agent follows."): `Updated ${editingSkill ? updated(editingSkill) : ""}` }}</p>
+        <p>{{ editing === "new" ? (isOffer ? named.newHint : "Name it and write the instructions the agent follows."): `Updated ${editingSkill ? updated(editingSkill) : ""}` }}</p>
       </div>
       <span v-if="editingSkill?.isDefault" class="st-pill info">Default</span>
     </div>
@@ -256,7 +284,7 @@ defineExpose({ dirty });
       <div class="pub-section-head st-section-head">
         <div>
           <h2>{{ label }}{{ skills ? ` (${skills.length})` : "" }}</h2>
-          <p v-if="isOffer">Instructions the AI agent follows when it drafts offers. Pick one on the Generate offers page.</p>
+          <p v-if="isOffer">{{ named.intro }}</p>
           <p v-else>Writing instructions sent to the AI agent with every plan. Open a skill to edit it.</p>
         </div>
         <button class="st-btn" @click="startNew"><Icon name="plus" :size="14" /> New skill</button>
@@ -271,7 +299,7 @@ defineExpose({ dirty });
       <div v-else-if="!skills.length" class="pub-empty">
         <Icon name="fileText" :size="32" />
         <p class="pub-empty-title">No {{ label.toLowerCase() }} yet</p>
-        <p>{{ isOffer ? "Create one to tell the agent how to draft offers." : "Create one to tell the agent how to write ideas." }}</p>
+        <p>{{ isOffer ? named.empty : "Create one to tell the agent how to write ideas." }}</p>
       </div>
 
       <div v-else class="sk-grid">

@@ -6,7 +6,9 @@ mod image;
 mod offers;
 mod research;
 mod plan;
+mod sites;
 mod store;
+mod vercel;
 
 use db::Idea;
 use serde::Serialize;
@@ -181,7 +183,7 @@ async fn detect_clis() -> Result<Vec<cli::CliStatus>, String> {
 async fn test_cli(app: AppHandle, provider: String) -> Result<String, String> {
     let workspace = store::workspace_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let options = cli::RunOptions { cwd: &workspace, timeout: TEST_TIMEOUT, allowed_tools: &[], cancel: None };
+        let options = cli::RunOptions { cwd: &workspace, timeout: TEST_TIMEOUT, allowed_tools: &[], cancel: None, edit_files: false };
         cli::prompt(&provider, "Reply with only the word OK and nothing else.", &options, &mut |_| {})
             .map(|result| result.text)
     })
@@ -740,14 +742,28 @@ async fn generate_plan(app: AppHandle, request: plan::PlanRequest) -> Result<Pla
 /// progress as `plan-progress` events. `cancel_plan` stops it.
 async fn run_agent(app: &AppHandle, provider: &str, prompt: String, allowed_tools: Vec<String>) -> Result<cli::RunResult, String> {
     let workspace = store::workspace_dir(app)?;
+    run_agent_in(app, provider, prompt, allowed_tools, workspace, PLAN_TIMEOUT, false).await
+}
+
+/// `run_agent` in a given folder; `edit_files` lets the agent change files there.
+async fn run_agent_in(
+    app: &AppHandle,
+    provider: &str,
+    prompt: String,
+    allowed_tools: Vec<String>,
+    workspace: std::path::PathBuf,
+    timeout: Duration,
+    edit_files: bool,
+) -> Result<cli::RunResult, String> {
     let provider = provider.to_string();
     let progress_app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let options = cli::RunOptions {
             cwd: &workspace,
-            timeout: PLAN_TIMEOUT,
+            timeout,
             allowed_tools: &allowed_tools,
             cancel: Some(&CANCEL_PLAN),
+            edit_files,
         };
         cli::prompt(&provider, &prompt, &options, &mut |progress| report_progress(&progress_app, progress))
     })
@@ -1336,17 +1352,478 @@ fn save_channel_token(app: AppHandle, channel_id: String, token: String) -> Resu
     db::set_setting(&conn, &format!("channel_token:{channel_id}"), val)
 }
 
+/* Lead sites: a prototype of a better website for a lead, built in a chat with the AI agent */
+
+/// The single site builder prompt of earlier versions; seeds the first site skill.
+const SITE_PROMPT_SETTING: &str = "site_builder_prompt";
+/// One chat turn may build a whole site, so it gets longer than a plan.
+const SITE_TURN_TIMEOUT: Duration = Duration::from_secs(1200);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SiteDetail {
+    site: db::Site,
+    messages: Vec<db::SiteMessage>,
+    versions: Vec<sites::Version>,
+    preview_url: Option<String>,
+    folder: String,
+    /// Versions made since the last push to GitHub.
+    unpushed: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SiteTurn {
+    detail: SiteDetail,
+    /// Tools the agent was refused; the user can allow them and send again.
+    denied: Vec<String>,
+}
+
+fn site_folder(app: &AppHandle, site: &db::Site) -> Result<std::path::PathBuf, String> {
+    Ok(store::sites_dir(app)?.join(&site.slug))
+}
+
+fn site_detail(app: &AppHandle, id: &str) -> Result<SiteDetail, String> {
+    let conn = store::database(app)?;
+    let site = db::get_site(&conn, id)?;
+    let messages = db::site_messages(&conn, id)?;
+    let folder = site_folder(app, &site)?;
+    let versions = if folder.join(".git").exists() { sites::versions(&folder)? } else { Vec::new() };
+    let unpushed = if site.github_repo.is_some() && !versions.is_empty() { sites::unpushed_count(&folder, site.pushed_commit.as_deref()) } else { 0 };
+    Ok(SiteDetail { preview_url: sites::preview_url(id), folder: folder.display().to_string(), unpushed, site, messages, versions })
+}
+
+/// Gives the Sites page its first skill: the single site builder prompt of
+/// earlier versions if one was saved, else the built-in skill.
+fn seed_site_skills(app: &AppHandle) -> Result<(), String> {
+    let conn = store::database(app)?;
+    let saved = db::get_setting(&conn, SITE_PROMPT_SETTING)?.filter(|prompt| !prompt.trim().is_empty());
+    db::seed_site_skills(&conn, saved.as_deref().unwrap_or(sites::DEFAULT_SKILL), now_ms())
+}
+
+/// The skill a turn runs with: the picked one, else the first saved one,
+/// else the built-in skill (when the user deleted them all).
+fn site_skill(conn: &rusqlite::Connection, skill_id: Option<&str>) -> Result<Option<db::Skill>, String> {
+    if let Some(id) = skill_id.filter(|id| !id.is_empty()) {
+        return db::get_site_skill(conn, id).map(Some);
+    }
+    Ok(db::list_site_skills(conn)?.into_iter().next())
+}
+
+#[tauri::command]
+fn list_sites(app: AppHandle) -> Result<Vec<db::Site>, String> {
+    db::list_sites(&store::database(&app)?)
+}
+
+#[tauri::command]
+fn get_site(app: AppHandle, id: String) -> Result<SiteDetail, String> {
+    site_detail(&app, &id)
+}
+
+/// Starts a site for the lead (or returns the one it already has): reads
+/// its current website and sets up the Astro project.
+#[tauri::command]
+async fn create_site(app: AppHandle, lead: sites::LeadInfo) -> Result<db::Site, String> {
+    if lead.key.trim().is_empty() || lead.name.trim().is_empty() {
+        return Err("The lead has no name.".into());
+    }
+    if lead.website.trim().is_empty() {
+        return Err("The lead has no website to start from.".into());
+    }
+    if let Some(site) = db::site_for_lead(&store::database(&app)?, &lead.key)? {
+        return Ok(site);
+    }
+
+    let snapshot = sites::snapshot(&lead.website).await;
+    let root = store::sites_dir(&app)?;
+    let slug = sites::free_slug(&root, &lead.name);
+    let dir = root.join(&slug);
+    let (scaffold_lead, scaffold_dir) = (lead.clone(), dir.clone());
+    let scaffolded = tauri::async_runtime::spawn_blocking(move || sites::scaffold(&scaffold_dir, &scaffold_lead, &snapshot))
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Err(error) = scaffolded {
+        let _ = sites::remove_dir(&dir);
+        return Err(error);
+    }
+
+    let now = now_ms();
+    let site = db::Site {
+        id: format!("site-{now}"),
+        lead_key: lead.key.clone(),
+        name: lead.name.trim().to_string(),
+        website: lead.website.trim().to_string(),
+        slug,
+        lead: serde_json::to_string(&lead).map_err(|e| e.to_string())?,
+        provider: None,
+        status: "draft".into(),
+        created_at: now,
+        updated_at: now,
+        github_repo: None,
+        github_url: None,
+        pushed_commit: None,
+        pushed_at: None,
+        vercel_project_id: None,
+        vercel_project_name: None,
+        vercel_url: None,
+        skill_id: None,
+    };
+    if let Err(error) = db::insert_site(&store::database(&app)?, &site) {
+        let _ = sites::remove_dir(&dir);
+        return Err(error);
+    }
+    Ok(site)
+}
+
+#[tauri::command]
+async fn delete_site(app: AppHandle, id: String) -> Result<(), String> {
+    let site = db::get_site(&store::database(&app)?, &id)?;
+    sites::stop_preview(&id);
+    let dir = site_folder(&app, &site)?;
+    tauri::async_runtime::spawn_blocking(move || sites::remove_dir(&dir)).await.map_err(|e| e.to_string())??;
+    db::delete_site(&store::database(&app)?, &id)
+}
+
+/// One chat turn: the agent edits the project, its changes become a commit,
+/// and both sides of the turn are saved. Progress comes as `plan-progress`
+/// events; `cancel_plan` stops it.
+#[tauri::command]
+async fn send_site_message(
+    app: AppHandle,
+    id: String,
+    provider: String,
+    skill_id: Option<String>,
+    message: String,
+) -> Result<SiteTurn, String> {
+    let message = message.trim().to_string();
+    if message.is_empty() {
+        return Err("Write what you want the agent to do.".into());
+    }
+    CANCEL_PLAN.store(false, Ordering::Relaxed);
+    let (site, history, allowed_tools, skill) = {
+        let conn = store::database(&app)?;
+        let site = db::get_site(&conn, &id)?;
+        let skill = site_skill(&conn, skill_id.as_deref())?;
+        (site, db::site_messages(&conn, &id)?, db::allowed_tools(&conn, &provider)?, skill)
+    };
+    let folder = site_folder(&app, &site)?;
+    if !folder.join(".git").exists() {
+        return Err(format!("The project folder {} is missing. Delete this site and start it again from the lead.", folder.display()));
+    }
+    let mut lead: sites::LeadInfo = serde_json::from_str(&site.lead).unwrap_or_default();
+    if lead.name.is_empty() {
+        (lead.name, lead.website) = (site.name.clone(), site.website.clone());
+    }
+    let skill_text = skill.as_ref().map_or(sites::DEFAULT_SKILL, |skill| skill.content.as_str());
+    let prompt = sites::build_prompt(skill_text, &lead, &history, &message);
+    let agent = cli::provider_name(&provider);
+    if let Some(skill) = &skill {
+        report(&app, "stage", format!("Using the site skill \"{}\"", skill.name));
+    }
+    report(&app, "stage", format!("Started {agent} in {}", folder.display()));
+
+    let run = run_agent_in(&app, &provider, prompt, allowed_tools, folder.clone(), SITE_TURN_TIMEOUT, true).await?;
+    let commit_folder = folder.clone();
+    let commit_message = message.clone();
+    let commit = tauri::async_runtime::spawn_blocking(move || sites::commit(&commit_folder, &commit_message))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    // Refused before it changed anything: nothing to save, the user can allow and resend.
+    if commit.is_none() && !run.denied.is_empty() {
+        return Ok(SiteTurn { detail: site_detail(&app, &id)?, denied: run.denied });
+    }
+    report(&app, "stage", if commit.is_some() { format!("{agent} finished. Saved its changes as a new version") } else { format!("{agent} finished without changing files") });
+    let now = now_ms();
+    {
+        let conn = store::database(&app)?;
+        db::add_site_message(&conn, &id, "user", &message, None, None, now)?;
+        let reply = if run.text.trim().is_empty() { "Done." } else { run.text.trim() };
+        db::add_site_message(&conn, &id, "assistant", reply, Some(&provider), commit.as_deref(), now + 1)?;
+        db::touch_site(&conn, &id, Some(&provider), skill.as_ref().map(|skill| skill.id.as_str()), now)?;
+    }
+    Ok(SiteTurn { detail: site_detail(&app, &id)?, denied: run.denied })
+}
+
+/// Starts (or finds) the site's `astro dev` server and returns its address.
+/// Steps are reported as `site-preview` events.
+#[tauri::command]
+async fn start_site_preview(app: AppHandle, id: String) -> Result<String, String> {
+    let site = db::get_site(&store::database(&app)?, &id)?;
+    let folder = site_folder(&app, &site)?;
+    let events = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        sites::start_preview(&id, &folder, &mut |stage| {
+            let _ = events.emit("site-preview", stage.to_string());
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn stop_site_preview(id: String) {
+    sites::stop_preview(&id);
+}
+
+#[tauri::command]
+async fn restore_site_version(app: AppHandle, id: String, hash: String) -> Result<SiteDetail, String> {
+    let site = db::get_site(&store::database(&app)?, &id)?;
+    let folder = site_folder(&app, &site)?;
+    tauri::async_runtime::spawn_blocking(move || sites::restore(&folder, &hash)).await.map_err(|e| e.to_string())??;
+    db::touch_site(&store::database(&app)?, &id, None, None, now_ms())?;
+    site_detail(&app, &id)
+}
+
+#[tauri::command]
+fn open_site_folder(app: AppHandle, id: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let site = db::get_site(&store::database(&app)?, &id)?;
+    let folder = site_folder(&app, &site)?;
+    app.opener().open_path(folder.display().to_string(), None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Whether gh is installed and signed in, for the publish panel.
+#[tauri::command]
+async fn github_status() -> Result<sites::GithubStatus, String> {
+    tauri::async_runtime::spawn_blocking(sites::github_status).await.map_err(|e| e.to_string())
+}
+
+/// Builds the site to make sure it works, creates its GitHub repository on
+/// the first publish (`repo_name`, private or public), and pushes. Steps
+/// are reported as `site-publish` events.
+#[tauri::command]
+async fn publish_site(app: AppHandle, id: String, repo_name: Option<String>, private: bool) -> Result<SiteDetail, String> {
+    let site = db::get_site(&store::database(&app)?, &id)?;
+    let folder = site_folder(&app, &site)?;
+    let stage = |message: &str| {
+        let _ = app.emit("site-publish", message.to_string());
+    };
+    let repo_name = match &site.github_repo {
+        Some(_) => None,
+        None => Some(sites::valid_repo_name(repo_name.as_deref().unwrap_or(&format!("{}-site", site.slug)))?),
+    };
+
+    let (build_folder, events) = (folder.clone(), app.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        sites::build(&build_folder, &mut |message| {
+            let _ = events.emit("site-publish", message.to_string());
+        })?;
+        // Anything the agent left uncommitted (say, after Stop) goes out too.
+        sites::commit(&build_folder, "Prepare for publishing").map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    match (&site.github_repo, &site.github_url, repo_name) {
+        (None, _, Some(name)) => {
+            stage(&format!("Creating the GitHub repository {name}…"));
+            let (repo_folder, description) = (folder.clone(), format!("Website prototype for {}, made with Growth Engine", site.name));
+            let (repo, url) = tauri::async_runtime::spawn_blocking(move || sites::create_repo(&repo_folder, &name, private, &description))
+                .await
+                .map_err(|e| e.to_string())??;
+            db::set_site_repo(&store::database(&app)?, &id, &repo, &url)?;
+        }
+        // The project folder may have been copied without its remote.
+        (Some(_), Some(url), _) => sites::set_remote(&folder, url)?,
+        _ => {}
+    }
+
+    stage("Pushing to GitHub…");
+    let push_folder = folder.clone();
+    let commit = tauri::async_runtime::spawn_blocking(move || sites::push(&push_folder)).await.map_err(|e| e.to_string())??;
+    db::set_site_pushed(&store::database(&app)?, &id, &commit, now_ms())?;
+    site_detail(&app, &id)
+}
+
+/* Site skills: named instructions for the site builder, picked on the Sites page */
+
+#[tauri::command]
+fn list_site_skills(app: AppHandle) -> Result<Vec<db::Skill>, String> {
+    db::list_site_skills(&store::database(&app)?)
+}
+
+#[tauri::command]
+fn create_site_skill(app: AppHandle, name: String, content: String) -> Result<db::Skill, String> {
+    let (name, content) = checked_skill(&name, &content)?;
+    db::create_site_skill(&store::database(&app)?, &name, &content, now_ms())
+}
+
+#[tauri::command]
+fn update_site_skill(app: AppHandle, id: String, name: String, content: String) -> Result<db::Skill, String> {
+    let (name, content) = checked_skill(&name, &content)?;
+    db::update_site_skill(&store::database(&app)?, &id, &name, &content, now_ms())
+}
+
+#[tauri::command]
+fn delete_site_skill(app: AppHandle, id: String) -> Result<(), String> {
+    db::delete_site_skill(&store::database(&app)?, &id)
+}
+
+/// The built-in site skill text, for starting a new site skill from a template.
+#[tauri::command]
+fn site_skill_template() -> String {
+    sites::DEFAULT_SKILL.to_string()
+}
+
+/* Vercel: deploys a lead site's GitHub repository */
+
+const VERCEL_SETTING: &str = "vercel";
+
+fn vercel_connection(app: &AppHandle) -> Result<Option<vercel::Connection>, String> {
+    let raw = db::get_setting(&store::database(app)?, VERCEL_SETTING)?;
+    Ok(raw
+        .and_then(|raw| serde_json::from_str::<vercel::Connection>(&raw).ok())
+        .filter(|conn| !conn.token.trim().is_empty()))
+}
+
+/// What Settings shows about Vercel. The token never leaves the backend.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VercelStatus {
+    configured: bool,
+    username: Option<String>,
+    team_id: Option<String>,
+    team_name: Option<String>,
+    token_hint: Option<String>,
+}
+
+#[tauri::command]
+fn get_vercel(app: AppHandle) -> Result<VercelStatus, String> {
+    Ok(match vercel_connection(&app)? {
+        Some(conn) => {
+            let token: Vec<char> = conn.token.trim().chars().collect();
+            let tail: String = token[token.len().saturating_sub(4)..].iter().collect();
+            VercelStatus {
+                configured: true,
+                username: Some(conn.username),
+                team_id: conn.team_id,
+                team_name: conn.team_name,
+                token_hint: Some(format!("••••{tail}")),
+            }
+        }
+        None => VercelStatus { configured: false, username: None, team_id: None, team_name: None, token_hint: None },
+    })
+}
+
+/// Checks a token (or the saved one, when `token` is blank) and lists the
+/// teams it can deploy to.
+#[tauri::command]
+async fn check_vercel_token(app: AppHandle, token: Option<String>) -> Result<vercel::Account, String> {
+    let token = match token.map(|token| token.trim().to_string()).filter(|token| !token.is_empty()) {
+        Some(token) => token,
+        None => vercel_connection(&app)?.map(|conn| conn.token).ok_or("Paste a Vercel token first.")?,
+    };
+    vercel::account(&token).await
+}
+
+/// Saves the token (a blank one keeps the saved token) and where to deploy:
+/// the personal account, or a team.
+#[tauri::command]
+async fn save_vercel(app: AppHandle, token: Option<String>, team_id: Option<String>) -> Result<VercelStatus, String> {
+    let token = match token.map(|token| token.trim().to_string()).filter(|token| !token.is_empty()) {
+        Some(token) => token,
+        None => vercel_connection(&app)?.map(|conn| conn.token).ok_or("Paste a Vercel token first.")?,
+    };
+    let account = vercel::account(&token).await?;
+    let team_id = team_id.filter(|team| !team.is_empty());
+    let team_name = match &team_id {
+        Some(id) => Some(account.teams.iter().find(|team| &team.id == id).map(|team| team.name.clone()).unwrap_or_else(|| id.clone())),
+        None => None,
+    };
+    let conn = vercel::Connection { token, team_id, team_name, username: account.username };
+    let saved = serde_json::to_string(&conn).map_err(|e| e.to_string())?;
+    db::set_setting(&store::database(&app)?, VERCEL_SETTING, Some(&saved))?;
+    get_vercel(app)
+}
+
+#[tauri::command]
+fn remove_vercel(app: AppHandle) -> Result<VercelStatus, String> {
+    db::set_setting(&store::database(&app)?, VERCEL_SETTING, None)?;
+    get_vercel(app)
+}
+
+/// Deploys the site's GitHub repository: links a Vercel project to it the
+/// first time (after which Vercel redeploys on every push), then starts a
+/// production deployment. Poll `site_deployment` for its progress.
+#[tauri::command]
+async fn deploy_site(app: AppHandle, id: String) -> Result<vercel::Deployment, String> {
+    let conn = vercel_connection(&app)?.ok_or("Add a Vercel token in Settings > Vercel first.")?;
+    let site = db::get_site(&store::database(&app)?, &id)?;
+    let repo = match (&site.github_repo, &site.pushed_commit) {
+        (Some(repo), Some(_)) => repo.clone(),
+        _ => return Err("Publish the site to GitHub first: Vercel deploys from the repository.".into()),
+    };
+    let project = match (&site.vercel_project_id, &site.vercel_project_name) {
+        (Some(id), Some(name)) => vercel::Project { id: id.clone(), name: name.clone() },
+        _ => {
+            let project = vercel::create_project(&conn, &vercel::project_name(&repo), &repo).await?;
+            db::set_site_vercel(&store::database(&app)?, &id, &project.id, &project.name, None)?;
+            project
+        }
+    };
+    vercel::deploy(&conn, &project, &repo).await
+}
+
+/// The site's newest production deployment; remembers its live address
+/// once it is ready.
+#[tauri::command]
+async fn site_deployment(app: AppHandle, id: String) -> Result<Option<vercel::Deployment>, String> {
+    let site = db::get_site(&store::database(&app)?, &id)?;
+    let (Some(project_id), Some(project_name)) = (site.vercel_project_id, site.vercel_project_name) else { return Ok(None) };
+    let conn = vercel_connection(&app)?.ok_or("Add a Vercel token in Settings > Vercel first.")?;
+    let deployment = vercel::latest_deployment(&conn, &project_id).await?;
+    if let Some(url) = deployment.as_ref().and_then(|deployment| deployment.production_url.as_deref()) {
+        db::set_site_vercel(&store::database(&app)?, &id, &project_id, &project_name, Some(url))?;
+    }
+    Ok(deployment)
+}
+
+/* Data folder: where the database and images live */
+
+#[tauri::command]
+fn get_data_location(app: AppHandle) -> Result<store::DataLocation, String> {
+    store::data_location(&app)
+}
+
+/// Opens the system folder picker; `None` when the user cancels.
+#[tauri::command]
+async fn pick_data_folder(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app.dialog().file().set_title("Choose a folder for Growth Engine's data").blocking_pick_folder();
+    match picked {
+        Some(path) => path.into_path().map(|path| Some(path.display().to_string())).map_err(|e| e.to_string()),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn change_data_location(app: AppHandle, path: String, mode: store::MoveMode) -> Result<store::DataLocation, String> {
+    store::change_data_dir(&app, std::path::Path::new(path.trim()), mode)
+}
+
+#[tauri::command]
+fn open_data_folder(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = store::data_folder(&app)?;
+    app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Err(error) = store::import_legacy_ideas(app.handle()) {
                 eprintln!("{error}");
             }
             if let Err(error) = store::seed_skills(app.handle(), now_ms()) {
+                eprintln!("{error}");
+            }
+            if let Err(error) = seed_site_skills(app.handle()) {
                 eprintln!("{error}");
             }
             Ok(())
@@ -1412,8 +1889,40 @@ pub fn run() {
             get_post_analytics,
             set_post_platform_id,
             get_channel_tokens,
-            save_channel_token
+            save_channel_token,
+            get_data_location,
+            pick_data_folder,
+            change_data_location,
+            open_data_folder,
+            list_sites,
+            get_site,
+            create_site,
+            delete_site,
+            send_site_message,
+            start_site_preview,
+            stop_site_preview,
+            restore_site_version,
+            open_site_folder,
+            github_status,
+            publish_site,
+            get_vercel,
+            check_vercel_token,
+            save_vercel,
+            remove_vercel,
+            deploy_site,
+            site_deployment,
+            list_site_skills,
+            create_site_skill,
+            update_site_skill,
+            delete_site_skill,
+            site_skill_template
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            // Preview servers are child processes: stop them with the app.
+            if let tauri::RunEvent::Exit = event {
+                sites::stop_all();
+            }
+        });
 }

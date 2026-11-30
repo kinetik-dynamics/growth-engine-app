@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, errorMessage, type CliStatus, type ImageApiStatus, type Permission, type Session } from "../api";
+import { api, errorMessage, type CliStatus, type DataLocation, type ImageApiStatus, type VercelStatus, type Permission, type Session } from "../api";
 import {
   checkForUpdate,
   installUpdate,
@@ -15,6 +15,8 @@ import Icon from "../components/Icon.vue";
 import SkillsPanel from "../components/SkillsPanel.vue";
 import ImageApiPanel from "../components/ImageApiPanel.vue";
 import ResearchPromptPanel from "../components/ResearchPromptPanel.vue";
+import DataFolderPanel from "../components/DataFolderPanel.vue";
+import VercelPanel from "../components/VercelPanel.vue";
 import type { IconName } from "../icons";
 import { settingsSection, type SettingsSection } from "../settingsNav";
 
@@ -31,8 +33,12 @@ const skillCount = ref<number | null>(null);
 const skillDirty = ref(false);
 const offerSkillCount = ref<number | null>(null);
 const offerSkillDirty = ref(false);
+const siteSkillCount = ref<number | null>(null);
+const siteSkillDirty = ref(false);
 const promptDirty = ref(false);
 const imageApi = ref<ImageApiStatus | null>(null);
+const dataLocation = ref<DataLocation | null>(null);
+const vercel = ref<VercelStatus | null>(null);
 
 /* AI agents */
 const clis = ref<CliStatus[] | null>(null);
@@ -143,6 +149,17 @@ const NAV = computed<{ id: Tab; label: string; icon: IconName; sub: string; dot?
     dot: offerSkillDirty.value ? "warn" : undefined,
   },
   {
+    id: "siteSkills",
+    label: "Site skills",
+    icon: "globe",
+    sub: siteSkillDirty.value
+      ? "Unsaved changes"
+      : siteSkillCount.value === null
+        ? "Instructions for lead sites"
+        : `${siteSkillCount.value} ${siteSkillCount.value === 1 ? "skill" : "skills"}`,
+    dot: siteSkillDirty.value ? "warn" : undefined,
+  },
+  {
     id: "prompts",
     label: "Prompts",
     icon: "terminal",
@@ -171,6 +188,26 @@ const NAV = computed<{ id: Tab; label: string; icon: IconName; sub: string; dot?
     dot: Object.keys(channelTokens.value).length ? "ok" : undefined,
   },
   {
+    id: "vercel",
+    label: "Vercel",
+    icon: "upload",
+    sub: !vercel.value ? "Deploy sites" : vercel.value.configured ? (vercel.value.teamName ?? vercel.value.username ?? "Connected") : "Not set",
+    dot: vercel.value?.configured ? "ok" : undefined,
+  },
+  {
+    id: "data",
+    label: "Data folder",
+    icon: "server",
+    sub: !dataLocation.value
+      ? "Where data is saved"
+      : !dataLocation.value.reachable
+        ? "Folder not found"
+        : dataLocation.value.isDefault
+          ? "App data folder"
+          : dataLocation.value.path,
+    dot: dataLocation.value && !dataLocation.value.reachable ? "warn" : undefined,
+  },
+  {
     id: "updates",
     label: "Updates",
     icon: "download",
@@ -184,8 +221,11 @@ onMounted(async () => {
   loadPermissions();
   loadChannelTokens();
   api.getImageApi().then((status) => (imageApi.value = status)).catch(() => {});
+  api.getDataLocation().then((location) => (dataLocation.value = location)).catch(() => {});
+  api.getVercel().then((status) => (vercel.value = status)).catch(() => {});
   api.listSkills().then((skills) => (skillCount.value = skills.length)).catch(() => {});
   api.listOfferSkills().then((skills) => (offerSkillCount.value = skills.length)).catch(() => {});
+  api.listSiteSkills().then((skills) => (siteSkillCount.value = skills.length)).catch(() => {});
   try {
     appVersion.value = await getVersion();
   } catch {
@@ -250,6 +290,15 @@ onMounted(async () => {
           :website-url="session.websiteUrl"
           @dirty="offerSkillDirty = $event"
           @count="offerSkillCount = $event"
+        />
+
+        <!-- Site skills: kept mounted like idea skills -->
+        <SkillsPanel
+          v-show="tab === 'siteSkills'"
+          kind="site"
+          :website-url="session.websiteUrl"
+          @dirty="siteSkillDirty = $event"
+          @count="siteSkillCount = $event"
         />
 
         <!-- Prompts: kept mounted so an open edit survives switching sections -->
@@ -456,6 +505,12 @@ onMounted(async () => {
             </div>
           </div>
         </div>
+
+        <!-- Vercel -->
+        <VercelPanel v-if="tab === 'vercel'" @status="vercel = $event" />
+
+        <!-- Data folder -->
+        <DataFolderPanel v-if="tab === 'data'" @location="dataLocation = $event" />
 
         <!-- Updates -->
         <div v-else-if="tab === 'updates'" class="pub-section st-narrow">
