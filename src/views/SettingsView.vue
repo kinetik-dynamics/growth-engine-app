@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { api, errorMessage, type CliStatus, type DataLocation, type ImageApiStatus, type VercelStatus, type Permission, type Session } from "../api";
 import {
@@ -18,7 +18,7 @@ import ResearchPromptPanel from "../components/ResearchPromptPanel.vue";
 import DataFolderPanel from "../components/DataFolderPanel.vue";
 import VercelPanel from "../components/VercelPanel.vue";
 import type { IconName } from "../icons";
-import { settingsSection, type SettingsSection } from "../settingsNav";
+import { settingsSection, settingsUnsaved, type SettingsSection } from "../settingsNav";
 
 type Tab = SettingsSection;
 
@@ -36,6 +36,11 @@ const offerSkillDirty = ref(false);
 const siteSkillCount = ref<number | null>(null);
 const siteSkillDirty = ref(false);
 const promptDirty = ref(false);
+watch(
+  () => skillDirty.value || offerSkillDirty.value || siteSkillDirty.value || promptDirty.value,
+  (unsaved) => (settingsUnsaved.value = unsaved),
+);
+onUnmounted(() => (settingsUnsaved.value = false));
 const imageApi = ref<ImageApiStatus | null>(null);
 const dataLocation = ref<DataLocation | null>(null);
 const vercel = ref<VercelStatus | null>(null);
@@ -196,10 +201,10 @@ const NAV = computed<{ id: Tab; label: string; icon: IconName; sub: string; dot?
   },
   {
     id: "data",
-    label: "Data folder",
+    label: "Data & backups",
     icon: "server",
     sub: !dataLocation.value
-      ? "Where data is saved"
+      ? "Where data is saved, backups"
       : !dataLocation.value.reachable
         ? "Folder not found"
         : dataLocation.value.isDefault

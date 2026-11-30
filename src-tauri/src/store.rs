@@ -227,13 +227,16 @@ fn copy_data(from: &Path, to: &Path, mode: MoveMode) -> Result<(), String> {
         }
     }
 
-    // Lead sites, without their installed packages (the preview reinstalls).
-    let sites = from.join(SITES_DIR);
-    if sites.is_dir() {
-        let target_sites = to.join(SITES_DIR);
-        // Replacing: the old sites there belong to the database being replaced.
-        sites::remove_dir(&target_sites)?;
-        sites::copy_tree(&sites, &target_sites)?;
+    // Lead sites (without their installed packages; the preview reinstalls),
+    // the database backups and the prompt copies.
+    for folder in [SITES_DIR, BACKUPS_DIR, PROMPTS_DIR] {
+        let source = from.join(folder);
+        if source.is_dir() {
+            let target = to.join(folder);
+            // Replacing: what is there belongs to the database being replaced.
+            sites::remove_dir(&target)?;
+            sites::copy_tree(&source, &target)?;
+        }
     }
     Ok(())
 }
@@ -243,6 +246,168 @@ pub fn sites_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = data_dir(app)?.join(SITES_DIR);
     fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+/* Backups: copies of the database, so a deleted prompt or a damaged file
+   can be brought back. Kept in <data folder>/backups. */
+
+const BACKUPS_DIR: &str = "backups";
+/// The newest backups kept; older ones are deleted.
+const KEEP_BACKUPS: usize = 30;
+/// An automatic backup is made when the newest one is older than this.
+pub const AUTO_BACKUP_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Backup {
+    pub file: String,
+    /// Unix milliseconds, from the file name.
+    pub created_at: u64,
+    pub size: u64,
+}
+
+fn backups_dir_in(dir: &Path) -> Result<PathBuf, String> {
+    let backups = dir.join(BACKUPS_DIR);
+    fs::create_dir_all(&backups).map_err(|e| format!("Couldn't create {}: {e}", backups.display()))?;
+    Ok(backups)
+}
+
+pub fn backups_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    backups_dir_in(&data_dir(app)?)
+}
+
+/// Backups in `dir`, newest first.
+fn list_backups_in(dir: &Path) -> Result<Vec<Backup>, String> {
+    let backups = backups_dir_in(dir)?;
+    let mut list: Vec<Backup> = fs::read_dir(&backups)
+        .map_err(|e| format!("Couldn't read {}: {e}", backups.display()))?
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let stamp = file.strip_prefix("growth-engine-")?.strip_suffix(".db")?.parse::<u64>().ok()?;
+            Some(Backup { size: entry.metadata().map(|meta| meta.len()).unwrap_or(0), created_at: stamp, file })
+        })
+        .collect();
+    list.sort_by_key(|backup| std::cmp::Reverse(backup.created_at));
+    Ok(list)
+}
+
+pub fn list_backups(app: &AppHandle) -> Result<Vec<Backup>, String> {
+    list_backups_in(&data_dir(app)?)
+}
+
+/// Writes a consistent copy of the database into the backups folder and
+/// prunes the oldest beyond `KEEP_BACKUPS`.
+fn backup_in(dir: &Path, now: u64) -> Result<Backup, String> {
+    let backups = backups_dir_in(dir)?;
+    let file = format!("growth-engine-{now}.db");
+    let target = backups.join(&file);
+    let target_str = target.to_str().ok_or("The folder path has characters the database can't use.")?;
+    db::open(&dir.join(DB_FILE))?
+        .execute("VACUUM INTO ?1", [target_str])
+        .map_err(|e| format!("Couldn't back up the database: {e}"))?;
+    for old in list_backups_in(dir)?.into_iter().skip(KEEP_BACKUPS) {
+        let _ = fs::remove_file(backups.join(old.file));
+    }
+    Ok(Backup { size: fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0), created_at: now, file })
+}
+
+pub fn backup_now(app: &AppHandle, now: u64) -> Result<Backup, String> {
+    backup_in(&data_dir(app)?, now)
+}
+
+/// Backs up when the newest backup is a day old (or there is none).
+pub fn auto_backup(app: &AppHandle, now: u64) -> Result<Option<Backup>, String> {
+    let dir = data_dir(app)?;
+    let due = list_backups_in(&dir)?.first().is_none_or(|newest| now.saturating_sub(newest.created_at) >= AUTO_BACKUP_EVERY_MS);
+    if due { backup_in(&dir, now).map(Some) } else { Ok(None) }
+}
+
+/// Puts a backup back as the database. The current database is backed up
+/// first, so a restore can itself be undone.
+fn restore_in(dir: &Path, file: &str, now: u64) -> Result<(), String> {
+    if file.contains(['/', '\\']) || !file.starts_with("growth-engine-") || !file.ends_with(".db") {
+        return Err("That backup name isn't valid.".into());
+    }
+    let source = backups_dir_in(dir)?.join(file);
+    if !source.is_file() {
+        return Err("That backup no longer exists.".into());
+    }
+    let check: String = db::open(&source)?
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(|e| format!("Couldn't check the backup: {e}"))?;
+    if check != "ok" {
+        return Err(format!("The backup is damaged ({check}), so it wasn't restored."));
+    }
+    backup_in(dir, now)?;
+    let staged = dir.join(format!("{DB_FILE}.restore"));
+    let _ = fs::remove_file(&staged);
+    let staged_str = staged.to_str().ok_or("The folder path has characters the database can't use.")?;
+    db::open(&source)?
+        .execute("VACUUM INTO ?1", [staged_str])
+        .map_err(|e| format!("Couldn't restore the backup: {e}"))?;
+    let live = dir.join(DB_FILE);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = fs::remove_file(dir.join(format!("{DB_FILE}{suffix}")));
+    }
+    fs::rename(&staged, &live).map_err(|e| format!("Couldn't put the backup in place: {e}"))
+}
+
+pub fn restore_backup(app: &AppHandle, file: &str, now: u64) -> Result<(), String> {
+    restore_in(&data_dir(app)?, file, now)
+}
+
+/* Prompt copies: every skill and prompt as a Markdown file in
+   <data folder>/prompts, rewritten after each change. The app reads the
+   database; these are a readable copy that never depends on it. */
+
+const PROMPTS_DIR: &str = "prompts";
+
+/// A file name from the skill name, with the id's tail so equal names don't clash.
+fn prompt_file_name(name: &str, id: &str) -> String {
+    let base = sites::slugify(name);
+    let tail: String = id.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("{base}-{tail}.md")
+}
+
+fn export_prompts_in(dir: &Path) -> Result<PathBuf, String> {
+    let conn = db::open(&dir.join(DB_FILE))?;
+    let prompts = dir.join(PROMPTS_DIR);
+    // Write into a fresh folder, then swap, so a failed export leaves the old copy.
+    let staging = dir.join(format!("{PROMPTS_DIR}.new"));
+    let _ = sites::remove_dir(&staging);
+    let groups = [
+        ("idea-skills", db::list_skills(&conn)?),
+        ("offer-skills", db::list_offer_skills(&conn)?),
+        ("site-skills", db::list_site_skills(&conn)?),
+    ];
+    for (folder, skills) in &groups {
+        let target = staging.join(folder);
+        fs::create_dir_all(&target).map_err(|e| format!("Couldn't create {}: {e}", target.display()))?;
+        for skill in skills {
+            let text = format!("# {}\n\n{}\n", skill.name, skill.content.trim());
+            fs::write(target.join(prompt_file_name(&skill.name, &skill.id)), text)
+                .map_err(|e| format!("Couldn't write the copy of \"{}\": {e}", skill.name))?;
+        }
+    }
+    if let Some(prompt) = db::get_setting(&conn, crate::LEAD_RESEARCH_PROMPT_SETTING)?.filter(|prompt| !prompt.trim().is_empty()) {
+        fs::write(staging.join("lead-research-prompt.md"), format!("{}\n", prompt.trim()))
+            .map_err(|e| format!("Couldn't write the lead research prompt copy: {e}"))?;
+    }
+    fs::write(
+        staging.join("README.txt"),
+        "Readable copies of the skills and prompts saved in Growth Engine's Settings.\r\n\
+         The app keeps the real ones in growth-engine.db and rewrites these after every change.\r\n\
+         To bring one back, paste its text into a new skill in Settings.\r\n",
+    )
+    .map_err(|e| format!("Couldn't write the prompts README: {e}"))?;
+    sites::remove_dir(&prompts)?;
+    fs::rename(&staging, &prompts).map_err(|e| format!("Couldn't update {}: {e}", prompts.display()))?;
+    Ok(prompts)
+}
+
+pub fn export_prompts(app: &AppHandle) -> Result<PathBuf, String> {
+    export_prompts_in(&data_dir(app)?)
 }
 
 /// Moves ideas saved by earlier versions (ideas.json) into the database.
@@ -336,6 +501,65 @@ mod tests {
 
     fn setting(dir: &Path) -> Option<String> {
         db::get_setting(&db::open(&dir.join(DB_FILE)).unwrap(), "research_prompt").unwrap()
+    }
+
+    #[test]
+    fn backups_are_made_pruned_and_restored() {
+        let dir = temp("backups");
+        let conn = db::open(&dir.join(DB_FILE)).unwrap();
+        db::create_site_skill(&conn, "Mine", "My prompt", 1).unwrap();
+        drop(conn);
+
+        let first = backup_in(&dir, 1_000).unwrap();
+        assert_eq!(first.file, "growth-engine-1000.db");
+        for stamp in 2..=(KEEP_BACKUPS as u64 + 3) {
+            backup_in(&dir, 1_000 + stamp).unwrap();
+        }
+        let list = list_backups_in(&dir).unwrap();
+        assert_eq!(list.len(), KEEP_BACKUPS);
+        assert!(list[0].created_at > list[1].created_at && list[0].size > 0);
+        assert!(!list.iter().any(|backup| backup.file == first.file), "the oldest are pruned");
+
+        // Lose the skill, then bring it back from a backup.
+        let conn = db::open(&dir.join(DB_FILE)).unwrap();
+        let id = db::list_site_skills(&conn).unwrap()[0].id.clone();
+        db::delete_site_skill(&conn, &id).unwrap();
+        drop(conn);
+        restore_in(&dir, &list[0].file, 9_999).unwrap();
+        let skills = db::list_site_skills(&db::open(&dir.join(DB_FILE)).unwrap()).unwrap();
+        assert_eq!(skills[0].content, "My prompt");
+        // The state before the restore was saved too.
+        assert_eq!(list_backups_in(&dir).unwrap()[0].created_at, 9_999);
+
+        assert!(restore_in(&dir, "../growth-engine.db", 1).is_err());
+        assert!(restore_in(&dir, "growth-engine-5.db", 1).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prompts_are_copied_as_readable_files() {
+        let dir = temp("prompts");
+        let conn = db::open(&dir.join(DB_FILE)).unwrap();
+        db::create_site_skill(&conn, "Bold landing", "Big hero.", 1).unwrap();
+        db::create_offer_skill(&conn, "Bold landing", "Same name, other kind.", 2).unwrap();
+        db::set_setting(&conn, crate::LEAD_RESEARCH_PROMPT_SETTING, Some("Research well.")).unwrap();
+        drop(conn);
+
+        let prompts = export_prompts_in(&dir).unwrap();
+        let site_files: Vec<_> = fs::read_dir(prompts.join("site-skills")).unwrap().flatten().collect();
+        assert_eq!(site_files.len(), 1);
+        assert_eq!(fs::read_to_string(site_files[0].path()).unwrap(), "# Bold landing\n\nBig hero.\n");
+        assert_eq!(fs::read_dir(prompts.join("offer-skills")).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(prompts.join("lead-research-prompt.md")).unwrap(), "Research well.\n");
+
+        // A deleted skill disappears from the copies on the next export.
+        let conn = db::open(&dir.join(DB_FILE)).unwrap();
+        let id = db::list_site_skills(&conn).unwrap()[0].id.clone();
+        db::delete_site_skill(&conn, &id).unwrap();
+        drop(conn);
+        export_prompts_in(&dir).unwrap();
+        assert_eq!(fs::read_dir(prompts.join("site-skills")).unwrap().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

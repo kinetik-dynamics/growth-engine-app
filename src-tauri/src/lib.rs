@@ -49,6 +49,17 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
+/// After a skill or prompt was saved: rewrites the readable copies in
+/// <data folder>/prompts. Best effort; the database already holds the change.
+fn prompts_changed<T>(app: &AppHandle, saved: Result<T, String>) -> Result<T, String> {
+    if saved.is_ok()
+        && let Err(error) = store::export_prompts(app)
+    {
+        eprintln!("{error}");
+    }
+    saved
+}
+
 fn signed_in(app: &AppHandle) -> Result<Config, String> {
     store::load_config(app)?.ok_or_else(|| "You're signed out. Activate the app with a token first.".to_string())
 }
@@ -233,18 +244,18 @@ fn list_skills(app: AppHandle) -> Result<Vec<db::Skill>, String> {
 #[tauri::command]
 fn create_skill(app: AppHandle, name: String, content: String) -> Result<db::Skill, String> {
     let (name, content) = checked_skill(&name, &content)?;
-    db::create_skill(&store::database(&app)?, &name, &content, now_ms())
+    prompts_changed(&app, db::create_skill(&store::database(&app)?, &name, &content, now_ms()))
 }
 
 #[tauri::command]
 fn update_skill(app: AppHandle, id: String, name: String, content: String) -> Result<db::Skill, String> {
     let (name, content) = checked_skill(&name, &content)?;
-    db::update_skill(&store::database(&app)?, &id, &name, &content, now_ms())
+    prompts_changed(&app, db::update_skill(&store::database(&app)?, &id, &name, &content, now_ms()))
 }
 
 #[tauri::command]
 fn delete_skill(app: AppHandle, id: String) -> Result<(), String> {
-    db::delete_skill(&store::database(&app)?, &id)
+    prompts_changed(&app, db::delete_skill(&store::database(&app)?, &id))
 }
 
 #[tauri::command]
@@ -266,18 +277,18 @@ fn list_offer_skills(app: AppHandle) -> Result<Vec<db::Skill>, String> {
 #[tauri::command]
 fn create_offer_skill(app: AppHandle, name: String, content: String) -> Result<db::Skill, String> {
     let (name, content) = checked_skill(&name, &content)?;
-    db::create_offer_skill(&store::database(&app)?, &name, &content, now_ms())
+    prompts_changed(&app, db::create_offer_skill(&store::database(&app)?, &name, &content, now_ms()))
 }
 
 #[tauri::command]
 fn update_offer_skill(app: AppHandle, id: String, name: String, content: String) -> Result<db::Skill, String> {
     let (name, content) = checked_skill(&name, &content)?;
-    db::update_offer_skill(&store::database(&app)?, &id, &name, &content, now_ms())
+    prompts_changed(&app, db::update_offer_skill(&store::database(&app)?, &id, &name, &content, now_ms()))
 }
 
 #[tauri::command]
 fn delete_offer_skill(app: AppHandle, id: String) -> Result<(), String> {
-    db::delete_offer_skill(&store::database(&app)?, &id)
+    prompts_changed(&app, db::delete_offer_skill(&store::database(&app)?, &id))
 }
 
 /// The built-in offer skill text, for starting a new offer skill from a template.
@@ -773,7 +784,7 @@ async fn run_agent_in(
 
 /* Lead research: the AI agent fills gaps in the Queue */
 
-const RESEARCH_PROMPT_SETTING: &str = "lead_research_prompt";
+pub(crate) const LEAD_RESEARCH_PROMPT_SETTING: &str = "lead_research_prompt";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -783,7 +794,7 @@ struct ResearchPrompt {
 }
 
 fn research_prompt(app: &AppHandle) -> Result<String, String> {
-    let saved = db::get_setting(&store::database(app)?, RESEARCH_PROMPT_SETTING)?;
+    let saved = db::get_setting(&store::database(app)?, LEAD_RESEARCH_PROMPT_SETTING)?;
     Ok(saved.filter(|prompt| !prompt.trim().is_empty()).unwrap_or_else(|| research::DEFAULT_PROMPT.to_string()))
 }
 
@@ -798,13 +809,15 @@ fn save_research_prompt(app: AppHandle, prompt: String) -> Result<ResearchPrompt
     if prompt.trim().is_empty() {
         return Err("Write the instructions first, or reset to the built-in prompt.".into());
     }
-    db::set_setting(&store::database(&app)?, RESEARCH_PROMPT_SETTING, Some(prompt.trim()))?;
+    db::set_setting(&store::database(&app)?, LEAD_RESEARCH_PROMPT_SETTING, Some(prompt.trim()))?;
+    prompts_changed(&app, Ok(()))?;
     get_research_prompt(app)
 }
 
 #[tauri::command]
 fn reset_research_prompt(app: AppHandle) -> Result<ResearchPrompt, String> {
-    db::set_setting(&store::database(&app)?, RESEARCH_PROMPT_SETTING, None)?;
+    db::set_setting(&store::database(&app)?, LEAD_RESEARCH_PROMPT_SETTING, None)?;
+    prompts_changed(&app, Ok(()))?;
     get_research_prompt(app)
 }
 
@@ -1646,18 +1659,18 @@ fn list_site_skills(app: AppHandle) -> Result<Vec<db::Skill>, String> {
 #[tauri::command]
 fn create_site_skill(app: AppHandle, name: String, content: String) -> Result<db::Skill, String> {
     let (name, content) = checked_skill(&name, &content)?;
-    db::create_site_skill(&store::database(&app)?, &name, &content, now_ms())
+    prompts_changed(&app, db::create_site_skill(&store::database(&app)?, &name, &content, now_ms()))
 }
 
 #[tauri::command]
 fn update_site_skill(app: AppHandle, id: String, name: String, content: String) -> Result<db::Skill, String> {
     let (name, content) = checked_skill(&name, &content)?;
-    db::update_site_skill(&store::database(&app)?, &id, &name, &content, now_ms())
+    prompts_changed(&app, db::update_site_skill(&store::database(&app)?, &id, &name, &content, now_ms()))
 }
 
 #[tauri::command]
 fn delete_site_skill(app: AppHandle, id: String) -> Result<(), String> {
-    db::delete_site_skill(&store::database(&app)?, &id)
+    prompts_changed(&app, db::delete_site_skill(&store::database(&app)?, &id))
 }
 
 /// The built-in site skill text, for starting a new site skill from a template.
@@ -1779,6 +1792,40 @@ async fn site_deployment(app: AppHandle, id: String) -> Result<Option<vercel::De
     Ok(deployment)
 }
 
+/* Backups of the database, and the readable prompt copies */
+
+#[tauri::command]
+fn list_backups(app: AppHandle) -> Result<Vec<store::Backup>, String> {
+    store::list_backups(&app)
+}
+
+#[tauri::command]
+fn backup_now(app: AppHandle) -> Result<store::Backup, String> {
+    store::backup_now(&app, now_ms())
+}
+
+/// Puts a backup back (the current database is backed up first). The app
+/// should reload afterwards, since every page shows the restored data.
+#[tauri::command]
+fn restore_backup(app: AppHandle, file: String) -> Result<(), String> {
+    store::restore_backup(&app, &file, now_ms())?;
+    prompts_changed(&app, Ok(()))
+}
+
+#[tauri::command]
+fn open_backups_folder(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = store::backups_folder(&app)?;
+    app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_prompts_folder(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = store::export_prompts(&app)?;
+    app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|e| e.to_string())
+}
+
 /* Data folder: where the database and images live */
 
 #[tauri::command]
@@ -1799,7 +1846,7 @@ async fn pick_data_folder(app: AppHandle) -> Result<Option<String>, String> {
 
 #[tauri::command]
 async fn change_data_location(app: AppHandle, path: String, mode: store::MoveMode) -> Result<store::DataLocation, String> {
-    store::change_data_dir(&app, std::path::Path::new(path.trim()), mode)
+    prompts_changed(&app, store::change_data_dir(&app, std::path::Path::new(path.trim()), mode))
 }
 
 #[tauri::command]
@@ -1826,6 +1873,17 @@ pub fn run() {
             if let Err(error) = seed_site_skills(app.handle()) {
                 eprintln!("{error}");
             }
+            // Readable copies of the prompts, and a daily backup while the app runs.
+            if let Err(error) = store::export_prompts(app.handle()) {
+                eprintln!("{error}");
+            }
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                if let Err(error) = store::auto_backup(&handle, now_ms()) {
+                    eprintln!("{error}");
+                }
+                std::thread::sleep(Duration::from_secs(60 * 60));
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1891,6 +1949,11 @@ pub fn run() {
             get_channel_tokens,
             save_channel_token,
             get_data_location,
+            list_backups,
+            backup_now,
+            restore_backup,
+            open_backups_folder,
+            open_prompts_folder,
             pick_data_folder,
             change_data_location,
             open_data_folder,

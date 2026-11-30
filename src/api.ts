@@ -369,6 +369,13 @@ export type DataMoveMode = "copy" | "replace" | "useExisting";
 /** Error text from changeDataLocation when the picked folder already holds a database. */
 export const TARGET_HAS_DATABASE = "TARGET_HAS_DATABASE";
 
+/** A copy of the database in <data folder>/backups. */
+export interface Backup {
+  file: string;
+  createdAt: number;
+  size: number;
+}
+
 export interface ImageApiStatus {
   provider: ImageProvider;
   model: string;
@@ -723,6 +730,13 @@ export const api = {
   pickDataFolder: () => invoke<string | null>("pick_data_folder"),
   changeDataLocation: (path: string, mode: DataMoveMode) => invoke<DataLocation>("change_data_location", { path, mode }),
   openDataFolder: () => invoke<void>("open_data_folder"),
+  listBackups: () => invoke<Backup[]>("list_backups"),
+  backupNow: () => invoke<Backup>("backup_now"),
+  /** Backs up the current database first. Reload the app afterwards. */
+  restoreBackup: (file: string) => invoke<void>("restore_backup", { file }),
+  openBackupsFolder: () => invoke<void>("open_backups_folder"),
+  /** Opens <data folder>/prompts: readable copies of every skill and prompt. */
+  openPromptsFolder: () => invoke<void>("open_prompts_folder"),
   listSites: () => invoke<Site[]>("list_sites"),
   getSite: (id: string) => invoke<SiteDetail>("get_site", { id }),
   createSite: (lead: SiteLead) => invoke<Site>("create_site", { lead }),

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { api, errorMessage, TARGET_HAS_DATABASE, type DataLocation, type DataMoveMode } from "../api";
+import { api, errorMessage, TARGET_HAS_DATABASE, type Backup, type DataLocation, type DataMoveMode } from "../api";
 import Icon from "./Icon.vue";
 
 const emit = defineEmits<{ location: [location: DataLocation] }>();
@@ -17,7 +17,67 @@ function apply(next: DataLocation) {
   emit("location", next);
 }
 
+/* Backups: automatic once a day, kept in <data folder>/backups */
+const backups = ref<Backup[] | null>(null);
+const backupBusy = ref("");
+const confirmingRestore = ref<string | null>(null);
+const SHOWN_BACKUPS = 8;
+
+async function loadBackups() {
+  try {
+    backups.value = await api.listBackups();
+  } catch {
+    backups.value = [];
+  }
+}
+
+async function backupNow() {
+  error.value = notice.value = "";
+  backupBusy.value = "now";
+  try {
+    await api.backupNow();
+    await loadBackups();
+    notice.value = "Backed up. The copy is in the backups folder.";
+  } catch (caught) {
+    error.value = errorMessage(caught);
+  } finally {
+    backupBusy.value = "";
+  }
+}
+
+async function restore(file: string) {
+  error.value = notice.value = "";
+  confirmingRestore.value = null;
+  backupBusy.value = file;
+  try {
+    await api.restoreBackup(file);
+    // Every page should show the restored data.
+    window.location.reload();
+  } catch (caught) {
+    error.value = errorMessage(caught);
+    backupBusy.value = "";
+  }
+}
+
+async function openFolder(kind: "backups" | "prompts") {
+  error.value = "";
+  try {
+    await (kind === "backups" ? api.openBackupsFolder() : api.openPromptsFolder());
+  } catch (caught) {
+    error.value = errorMessage(caught);
+  }
+}
+
+function when(ms: number) {
+  return new Date(ms).toLocaleString();
+}
+
+function size(bytes: number) {
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 onMounted(async () => {
+  loadBackups();
   try {
     apply(await api.getDataLocation());
   } catch (caught) {
@@ -82,9 +142,9 @@ async function open() {
       <div>
         <h2>Data folder</h2>
         <p>
-          Skills, prompts, the image API, channel tokens and your ideas are saved in one SQLite database
-          (growth-engine.db), with cover images next to it. Keep it on another drive, like D:, so it survives a
-          Windows reinstall.
+          Everything you save in the app (skills, prompts, the image API, channel and Vercel tokens, ideas and lead
+          sites) is kept on this computer in one SQLite database (growth-engine.db), with cover images and site
+          projects next to it. Keep it on another drive, like D:, so it survives a Windows reinstall.
         </p>
       </div>
     </div>
@@ -147,6 +207,51 @@ async function open() {
       </span>
     </div>
 
+    <div v-if="location?.reachable" class="st-card">
+      <div class="st-card-head">
+        <div class="st-card-title">
+          <span class="st-card-icon info"><Icon name="history" :size="16" /></span>
+          <div class="st-card-meta">
+            <div class="st-card-name"><span>Backups and prompt copies</span></div>
+            <div class="st-card-path">
+              The database is backed up automatically once a day (the newest 30 are kept). Every skill and prompt is also kept as a
+              readable .md file in the prompts folder, rewritten after each change.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="backups === null" class="skeleton" style="height: 80px"></div>
+      <p v-else-if="!backups.length" class="st-hint">No backups yet. The first one is made when the app starts.</p>
+      <ul v-else class="df-backups">
+        <li v-for="backup in backups.slice(0, SHOWN_BACKUPS)" :key="backup.file">
+          <span class="df-backup-when">{{ when(backup.createdAt) }}</span>
+          <span class="st-hint">{{ size(backup.size) }}</span>
+          <template v-if="confirmingRestore === backup.file">
+            <span class="st-hint">Replace the current data with this backup? (The current data is backed up first.)</span>
+            <button class="st-btn sk-danger" :disabled="backupBusy !== ''" @click="restore(backup.file)">Restore</button>
+            <button class="st-btn" @click="confirmingRestore = null">Cancel</button>
+          </template>
+          <button v-else class="st-btn" :disabled="backupBusy !== ''" @click="confirmingRestore = backup.file">
+            <span v-if="backupBusy === backup.file" class="spinner"></span>
+            Restore
+          </button>
+        </li>
+      </ul>
+      <p v-if="backups && backups.length > SHOWN_BACKUPS" class="st-hint">{{ backups.length - SHOWN_BACKUPS }} older backups are in the backups folder.</p>
+
+      <div class="st-card-foot ia-foot">
+        <span class="df-actions">
+          <button class="st-btn" @click="openFolder('backups')"><Icon name="folder" :size="13" /> Backups folder</button>
+          <button class="st-btn" @click="openFolder('prompts')"><Icon name="fileText" :size="13" /> Prompt copies</button>
+        </span>
+        <button class="btn btn-primary btn-sm" :disabled="backupBusy !== ''" @click="backupNow">
+          <span v-if="backupBusy === 'now'" class="spinner"></span>
+          {{ backupBusy === "now" ? "Backing up…" : "Back up now" }}
+        </button>
+      </div>
+    </div>
+
     <div v-if="error" class="alert alert-error" role="alert">{{ error }}</div>
     <div v-if="notice" class="alert alert-success" role="status">{{ notice }}</div>
   </div>
@@ -158,6 +263,26 @@ async function open() {
   gap: 8px;
   flex-wrap: wrap;
   margin-top: 8px;
+}
+.df-backups {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.df-backups li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-top: 1px solid #f3f4f6;
+}
+.df-backup-when {
+  flex: 1;
+  font-size: 13px;
+  color: #111827;
 }
 .df-hint {
   display: block;
