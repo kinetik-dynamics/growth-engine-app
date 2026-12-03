@@ -1457,7 +1457,7 @@ textarea.input.prose { font-family: inherit; font-size: 14px; }
 
 .rl-fields { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .lq-head-actions { display: flex; align-items: center; gap: 8px; }
-.lq-research { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #d1d5db; background: #fff; color: #374151; border-radius: 6px; padding: 6px 12px; font-size: 12px; line-height: 16px; font-weight: 500; cursor: pointer; }
+.lq-research { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #d1d5db; background: #fff; color: #374151; border-radius: 6px; padding: 6px 12px; font-size: 12px; line-height: 16px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .lq-research:hover:not(:disabled) { background: #f9fafb; border-color: #9ca3af; }
 .lq-research:disabled { opacity: 0.5; cursor: not-allowed; }
 .ld-person { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 10px 16px; font-size: 14px; line-height: 20px; }

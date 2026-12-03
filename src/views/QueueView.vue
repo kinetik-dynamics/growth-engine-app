@@ -458,6 +458,36 @@ onUnmounted(() => {
           <Icon name="sparkles" :size="14" />
           {{ checkedItems.length ? `Research ${checkedItems.length} selected` : "Research leads" }}
         </button>
+        <button
+          v-if="checkedItems.length"
+          type="button"
+          class="lq-research"
+          :disabled="sendingToEmailTool || !emailToolConnected"
+          :title="emailToolTitle"
+          @click="sendToEmailTool(checkedItems)"
+        >
+          <span v-if="sendingToEmailTool" class="spinner" style="width: 12px; height: 12px; border-width: 1.5px"></span>
+          <Icon v-else name="send" :size="14" />
+          {{ sendingToEmailTool ? "Sending…" : `Email Tool ${checkedItems.length}` }}
+        </button>
+        <div v-if="checkedItems.length" ref="exportRoot" class="lq-export">
+          <button
+            type="button"
+            class="lq-research"
+            :disabled="exporting"
+            :aria-expanded="exportOpen"
+            aria-haspopup="menu"
+            @click="toggleExport"
+          >
+            <Icon name="download" :size="14" />
+            {{ exporting ? "Exporting…" : `Export ${checkedItems.length}` }}
+            <Icon v-if="!exporting" name="chevronDown" :size="12" />
+          </button>
+          <div v-if="exportOpen" class="lq-export-menu" role="menu">
+            <button type="button" role="menuitem" @click="exportSelected('csv')">CSV (.csv)</button>
+            <button type="button" role="menuitem" @click="exportSelected('xlsx')">Excel (.xlsx)</button>
+          </div>
+        </div>
         <RefreshControls v-model="autoRefreshOn" :countdown="countdown" :refreshing="busy" size="sm" @refresh="load()" />
         <button
           type="button"
@@ -568,36 +598,6 @@ onUnmounted(() => {
             <span>{{ checkedItems.length ? `${checkedItems.length}/${visible.length} selected` : "Select all" }}</span>
           </label>
           <button v-if="checkedItems.length" type="button" class="lq-linkbtn" @click="clearChecked">Clear</button>
-          <button
-            v-if="checkedItems.length"
-            type="button"
-            class="lq-export-btn"
-            :disabled="sendingToEmailTool || !emailToolConnected"
-            :title="emailToolTitle"
-            @click="sendToEmailTool(checkedItems)"
-          >
-            <span v-if="sendingToEmailTool" class="spinner" style="width: 10px; height: 10px; border-width: 1.5px"></span>
-            <Icon v-else name="send" :size="12" />
-            {{ sendingToEmailTool ? "Sending…" : "Email Tool" }}
-          </button>
-          <div v-if="checkedItems.length" ref="exportRoot" class="lq-export">
-            <button
-              type="button"
-              class="lq-export-btn"
-              :disabled="exporting"
-              :aria-expanded="exportOpen"
-              aria-haspopup="menu"
-              @click="toggleExport"
-            >
-              <Icon name="download" :size="12" />
-              {{ exporting ? "Exporting…" : "Export" }}
-              <Icon v-if="!exporting" name="chevronDown" :size="12" />
-            </button>
-            <div v-if="exportOpen" class="lq-export-menu" role="menu">
-              <button type="button" role="menuitem" @click="exportSelected('csv')">CSV (.csv)</button>
-              <button type="button" role="menuitem" @click="exportSelected('xlsx')">Excel (.xlsx)</button>
-            </div>
-          </div>
           <span class="lq-bar-count">{{ visible.length === scoped.length ? `${scoped.length} leads` : `${visible.length} of ${scoped.length}` }}</span>
         </div>
 
