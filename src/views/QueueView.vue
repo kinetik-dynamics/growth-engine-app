@@ -150,6 +150,7 @@ async function load() {
     items.value = result.items;
     icps.value = result.icps;
     runs.value = result.runs ?? [];
+    emailToolConnected.value = result.emailTool?.connected ?? false;
     if (runFilter.value !== null && !runs.value.some((run) => run.id === runFilter.value)) runFilter.value = null;
     pendingCount.value = await api.pendingResearchCount().catch(() => pendingCount.value);
   } catch (caught) {
@@ -333,6 +334,51 @@ async function exportSelected(format: "csv" | "xlsx") {
     syncError.value = errorMessage(caught);
   } finally {
     exporting.value = false;
+  }
+}
+
+/* Send leads to the Email Tool connected on the website (Settings > Connections & Destinations there). */
+const emailToolConnected = ref(false);
+const sendingToEmailTool = ref(false);
+
+const emailToolTitle = computed(() =>
+  emailToolConnected.value
+    ? "Send to the Email Tool connected on the website"
+    : "Connect the Email Tool on the website first: Settings > Connections & Destinations",
+);
+
+function emailToolSentLabel(item: QueueItem) {
+  if (!item.email_tool_sent_at) return "";
+  return `Sent to Email Tool ${timeAgo(item.email_tool_sent_at)} · ${new Date(item.email_tool_sent_at).toLocaleString()}`;
+}
+
+async function sendToEmailTool(picked: QueueItem[]) {
+  if (!picked.length || sendingToEmailTool.value || !emailToolConnected.value) return;
+  const alreadySent = picked.filter((item) => item.email_tool_sent_at).length;
+  if (
+    alreadySent > 0 &&
+    !window.confirm(
+      `${alreadySent === picked.length ? (picked.length === 1 ? "This lead was" : "These leads were") : `${alreadySent} of these leads were`} already sent to the Email Tool. Send again? The Email Tool updates the existing lead and resets its status.`,
+    )
+  )
+    return;
+
+  syncError.value = syncNotice.value = "";
+  sendingToEmailTool.value = true;
+  syncNotice.value = `Sending ${picked.length === 1 ? "1 lead" : `${picked.length} leads`} to the Email Tool… it verifies emails as it imports, so this can take a minute.`;
+  try {
+    const summary = await api.sendToEmailTool(picked.map((item) => ({ type: item.type, id: item.id })));
+    const parts = [`Sent ${summary.sent} ${summary.sent === 1 ? "lead" : "leads"} to the Email Tool.`];
+    if (summary.skipped) parts.push(`Skipped ${summary.skipped} with no company name or website.`);
+    syncNotice.value = parts.join(" ");
+    if (summary.error) syncError.value = `${parts.join(" ")}\nStopped: ${summary.error}`;
+    if (summary.sent) clearChecked();
+  } catch (caught) {
+    syncNotice.value = "";
+    syncError.value = errorMessage(caught);
+  } finally {
+    sendingToEmailTool.value = false;
+    await load();
   }
 }
 
@@ -522,6 +568,18 @@ onUnmounted(() => {
             <span>{{ checkedItems.length ? `${checkedItems.length}/${visible.length} selected` : "Select all" }}</span>
           </label>
           <button v-if="checkedItems.length" type="button" class="lq-linkbtn" @click="clearChecked">Clear</button>
+          <button
+            v-if="checkedItems.length"
+            type="button"
+            class="lq-export-btn"
+            :disabled="sendingToEmailTool || !emailToolConnected"
+            :title="emailToolTitle"
+            @click="sendToEmailTool(checkedItems)"
+          >
+            <span v-if="sendingToEmailTool" class="spinner" style="width: 10px; height: 10px; border-width: 1.5px"></span>
+            <Icon v-else name="send" :size="12" />
+            {{ sendingToEmailTool ? "Sending…" : "Email Tool" }}
+          </button>
           <div v-if="checkedItems.length" ref="exportRoot" class="lq-export">
             <button
               type="button"
@@ -592,6 +650,9 @@ onUnmounted(() => {
                   <span v-if="item.email" title="Has email"><Icon name="mail" :size="12" style="color: #059669" /></span>
                   <span v-if="item.phone" title="Has phone"><Icon name="phone" :size="12" style="color: #059669" /></span>
                   <span v-if="item.enriched_at" title="Enriched from LinkedIn profile"><Icon name="sparkles" :size="12" style="color: #f59e0b" /></span>
+                  <span v-if="item.email_tool_sent_at" :title="emailToolSentLabel(item)" aria-label="Sent to Email Tool">
+                    <Icon name="send" :size="12" style="color: #7c3aed" />
+                  </span>
                 </span>
               </div>
             </div>
@@ -621,11 +682,25 @@ onUnmounted(() => {
                 <span v-if="selected.enriched_at" class="ld-badge ld-badge-amber">
                   <Icon name="sparkles" :size="12" /> Enriched {{ timeAgo(selected.enriched_at) }}
                 </span>
+                <span v-if="selected.email_tool_sent_at" class="ld-badge ld-badge-violet" :title="emailToolSentLabel(selected)">
+                  <Icon name="send" :size="12" /> Sent to Email Tool {{ timeAgo(selected.email_tool_sent_at) }}
+                </span>
               </div>
             </div>
             <div class="ld-actions">
               <button type="button" class="ld-btn-outline" @click="openResearch(selected)">
                 <Icon name="sparkles" :size="12" /> {{ selected.researched_at ? "Research again" : "Research" }}
+              </button>
+              <button
+                type="button"
+                class="ld-btn-outline"
+                :disabled="sendingToEmailTool || !emailToolConnected"
+                :title="emailToolTitle"
+                @click="sendToEmailTool([selected])"
+              >
+                <span v-if="sendingToEmailTool" class="spinner"></span>
+                <Icon v-else name="send" :size="12" />
+                {{ sendingToEmailTool ? "Sending…" : selected.email_tool_sent_at ? "Send again" : "Send to Email Tool" }}
               </button>
               <button v-if="selected.linkedin_url" type="button" class="ld-btn-primary" @click="openUrl(selected.linkedin_url)">
                 LinkedIn <Icon name="externalLink" :size="12" />

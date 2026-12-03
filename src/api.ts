@@ -531,7 +531,7 @@ export interface SitePages {
   icps: { icps: SiteIcp[]; offerOptions: Named[] };
   proof: { proof: SiteProof[]; offerOptions: Named[] };
   publish: { channels: PublishChannel[]; posts: SitePost[] };
-  queue: { items: QueueItem[]; icps: Named[]; runs: SearchRun[] };
+  queue: { items: QueueItem[]; icps: Named[]; runs: SearchRun[]; emailTool?: { connected: boolean } };
   pipeline: { stages: PipelineStage[]; cards: PipelineCard[] };
 }
 
@@ -567,6 +567,8 @@ export interface QueueItem {
   company_details: string | null;
   contacts: KeyPerson[] | null;
   researched_at: string | null;
+  /** When the item was last sent to the Email Tool, if ever. */
+  email_tool_sent_at?: string | null;
   /** Research found in the app that has not been synced to the website yet. */
   unsynced?: boolean;
   /** The extension imports (search runs) this lead came in with. Prospects always have []. */
@@ -584,6 +586,13 @@ export interface SearchRun {
   imported_count: number;
   skipped_count: number;
   created_at: string;
+}
+
+export interface EmailToolSummary {
+  sent: number;
+  skipped: number;
+  /** Why sending stopped early, if it did. */
+  error: string | null;
 }
 
 export interface SyncSummary {
@@ -706,6 +715,9 @@ export const api = {
   pendingResearchCount: () => invoke<number>("pending_research_count"),
   /** Sends the research found so far to the website. */
   syncLeadResearch: () => invoke<SyncSummary>("sync_lead_research"),
+  /** Sends queue items to the Email Tool connected on the website. */
+  sendToEmailTool: (items: { type: "lead" | "prospect"; id: number }[]) =>
+    invoke<EmailToolSummary>("send_to_email_tool", { items }),
   researchPlan: (includeResearched: boolean, only: ResearchTarget[]) =>
     invoke<ResearchPlan>("research_plan", { includeResearched, only }),
   researchLeads: (options: ResearchOptions) => invoke<ResearchOutcome>("research_leads", { request: options }),

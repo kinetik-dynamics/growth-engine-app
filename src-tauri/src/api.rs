@@ -13,8 +13,12 @@ pub fn normalize_base_url(input: &str) -> Result<String, String> {
 }
 
 fn client() -> Result<reqwest::Client, String> {
+    client_with_timeout(20)
+}
+
+fn client_with_timeout(seconds: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(seconds))
         .build()
         .map_err(|e| e.to_string())
 }
@@ -31,6 +35,13 @@ pub async fn get_query(base_url: &str, token: &str, path: &str, query: &[(&str, 
 
 pub async fn post(base_url: &str, token: &str, path: &str, body: &Value) -> Result<Value, String> {
     let request = client()?.post(format!("{base_url}{path}")).json(body);
+    send(request, base_url, token, path).await
+}
+
+/// A POST for calls the server answers slowly, such as sending leads on to
+/// another service that checks them while it answers.
+pub async fn post_slow(base_url: &str, token: &str, path: &str, body: &Value, seconds: u64) -> Result<Value, String> {
+    let request = client_with_timeout(seconds)?.post(format!("{base_url}{path}")).json(body);
     send(request, base_url, token, path).await
 }
 

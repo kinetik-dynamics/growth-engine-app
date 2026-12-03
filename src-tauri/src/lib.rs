@@ -919,6 +919,60 @@ async fn sync_lead_research(app: AppHandle) -> Result<SyncSummary, String> {
     Ok(summary)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmailToolSummary {
+    sent: u64,
+    skipped: u64,
+    /// Why sending stopped early, if it did; the leads before it were sent.
+    error: Option<String>,
+}
+
+/// Queue items per request to the main site; it sends them on to the Email
+/// Tool, which verifies emails while it answers.
+const EMAIL_TOOL_PER_REQUEST: usize = 10;
+
+/// Sends queue items (`{ type, id }`) to the Email Tool connected on the main
+/// site, a few per request. The main site marks the ones the Email Tool took.
+#[tauri::command]
+async fn send_to_email_tool(app: AppHandle, items: Vec<Value>) -> Result<EmailToolSummary, String> {
+    let config = signed_in(&app)?;
+    if items.is_empty() {
+        return Err("Select the leads to send first.".into());
+    }
+
+    let mut summary = EmailToolSummary { sent: 0, skipped: 0, error: None };
+    for chunk in items.chunks(EMAIL_TOOL_PER_REQUEST) {
+        let response = api::post_slow(
+            &config.session.base_url,
+            &config.token,
+            "/api/leads/email-tool",
+            &serde_json::json!({ "items": chunk }),
+            300,
+        )
+        .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) if summary.sent == 0 && summary.skipped == 0 => {
+                return Err(format!(
+                    "{error}\nIf it says 404 or 500, the website needs the latest update: deploy it and run `php artisan migrate`."
+                ))
+            }
+            Err(error) => {
+                summary.error = Some(error);
+                break;
+            }
+        };
+        summary.sent += response["sent"].as_u64().unwrap_or(0);
+        summary.skipped += response["skipped"].as_u64().unwrap_or(0);
+        if let Some(error) = response["error"].as_str() {
+            summary.error = Some(error.to_string());
+            break;
+        }
+    }
+    Ok(summary)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ResearchRequest {
@@ -2044,6 +2098,7 @@ pub fn run() {
             research_plan,
             pending_research_count,
             sync_lead_research,
+            send_to_email_tool,
             research_leads,
             list_offer_skills,
             create_offer_skill,
