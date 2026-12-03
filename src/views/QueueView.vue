@@ -236,6 +236,106 @@ function clearChecked() {
   checked.value = new Set();
 }
 
+/* Export the ticked leads to CSV or Excel. */
+const EXPORT_HEADER = [
+  "Type",
+  "Name",
+  "First name",
+  "Last name",
+  "Title",
+  "Headline",
+  "Company",
+  "Company domain",
+  "Email",
+  "Phone",
+  "Website",
+  "Location",
+  "Category",
+  "Rating",
+  "Reviews",
+  "LinkedIn URL",
+  "Google Maps URL",
+  "Source",
+  "Search",
+  "ICP",
+  "Enriched at",
+  "Researched at",
+  "Created at",
+  "Notes",
+];
+
+const exportOpen = ref(false);
+const exporting = ref(false);
+const exportRoot = ref<HTMLElement | null>(null);
+
+function exportCell(value: string | number | null | undefined) {
+  return value == null ? "" : String(value);
+}
+
+function exportRows() {
+  return [
+    EXPORT_HEADER,
+    ...checkedItems.value.map((item) => [
+      exportCell(item.type),
+      exportCell(primaryLabel(item)),
+      exportCell(item.first_name),
+      exportCell(item.last_name),
+      exportCell(item.contact_title),
+      exportCell(item.headline),
+      exportCell(item.company_name),
+      exportCell(item.company_domain),
+      exportCell(item.email),
+      exportCell(item.phone),
+      exportCell(item.website),
+      exportCell(item.location),
+      exportCell(item.category),
+      exportCell(item.rating),
+      exportCell(item.reviews_count),
+      exportCell(item.linkedin_url),
+      exportCell(item.maps_url),
+      exportCell(item.source_label),
+      exportCell(item.search_label),
+      exportCell(item.icp?.name),
+      exportCell(item.enriched_at),
+      exportCell(item.researched_at),
+      exportCell(item.created_at),
+      exportCell(item.notes),
+    ]),
+  ];
+}
+
+function toggleExport() {
+  if (exporting.value) return;
+  exportOpen.value = !exportOpen.value;
+}
+
+function closeExport() {
+  exportOpen.value = false;
+}
+
+function exportOutside(event: MouseEvent) {
+  if (exportRoot.value && !exportRoot.value.contains(event.target as Node)) closeExport();
+}
+
+function exportKeyDown(event: KeyboardEvent) {
+  if (exportOpen.value && event.key === "Escape") closeExport();
+}
+
+async function exportSelected(format: "csv" | "xlsx") {
+  closeExport();
+  if (exporting.value) return;
+  syncError.value = syncNotice.value = "";
+  exporting.value = true;
+  try {
+    const path = await api.exportLeads(format, exportRows());
+    if (path) syncNotice.value = `Exported ${checkedItems.value.length} ${checkedItems.value.length === 1 ? "lead" : "leads"} to ${path}`;
+  } catch (caught) {
+    syncError.value = errorMessage(caught);
+  } finally {
+    exporting.value = false;
+  }
+}
+
 /* Keep a valid row selected as the list changes, and drop ticks on rows that are no longer shown. */
 watch(
   visible,
@@ -278,10 +378,14 @@ onMounted(() => {
   loadSites();
   autoRefresh.start();
   window.addEventListener("keydown", onKeyDown);
+  document.addEventListener("mousedown", exportOutside);
+  document.addEventListener("keydown", exportKeyDown);
 });
 onUnmounted(() => {
   autoRefresh.stop();
   window.removeEventListener("keydown", onKeyDown);
+  document.removeEventListener("mousedown", exportOutside);
+  document.removeEventListener("keydown", exportKeyDown);
 });
 </script>
 
@@ -418,6 +522,24 @@ onUnmounted(() => {
             <span>{{ checkedItems.length ? `${checkedItems.length}/${visible.length} selected` : "Select all" }}</span>
           </label>
           <button v-if="checkedItems.length" type="button" class="lq-linkbtn" @click="clearChecked">Clear</button>
+          <div v-if="checkedItems.length" ref="exportRoot" class="lq-export">
+            <button
+              type="button"
+              class="lq-export-btn"
+              :disabled="exporting"
+              :aria-expanded="exportOpen"
+              aria-haspopup="menu"
+              @click="toggleExport"
+            >
+              <Icon name="download" :size="12" />
+              {{ exporting ? "Exporting…" : "Export" }}
+              <Icon v-if="!exporting" name="chevronDown" :size="12" />
+            </button>
+            <div v-if="exportOpen" class="lq-export-menu" role="menu">
+              <button type="button" role="menuitem" @click="exportSelected('csv')">CSV (.csv)</button>
+              <button type="button" role="menuitem" @click="exportSelected('xlsx')">Excel (.xlsx)</button>
+            </div>
+          </div>
           <span class="lq-bar-count">{{ visible.length === scoped.length ? `${scoped.length} leads` : `${visible.length} of ${scoped.length}` }}</span>
         </div>
 

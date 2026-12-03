@@ -1318,6 +1318,13 @@ textarea.input.prose { font-family: inherit; font-size: 14px; }
 .lq-selects select:focus, .lp-select:focus { border-color: #2563eb; }
 .lq-bar { height: 40px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid #e5e7eb; background: #f9fafb; font-size: 12px; }
 .lq-bar-count { margin-left: auto; color: #6b7280; font-variant-numeric: tabular-nums; }
+.lq-export { position: relative; display: flex; }
+.lq-export-btn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; color: #374151; font-size: 12px; line-height: 16px; cursor: pointer; }
+.lq-export-btn:hover:not(:disabled) { background: #f3f4f6; border-color: #9ca3af; }
+.lq-export-btn:disabled { opacity: 0.6; cursor: default; }
+.lq-export-menu { position: absolute; z-index: 30; right: 0; top: calc(100% + 4px); min-width: 140px; display: flex; flex-direction: column; padding: 4px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; box-shadow: 0 8px 24px rgb(0 0 0 / 0.12); }
+.lq-export-menu button { text-align: left; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: #111827; font-size: 12px; cursor: pointer; }
+.lq-export-menu button:hover { background: #f3f4f6; }
 .lq-check-all { display: flex; align-items: center; gap: 8px; font-weight: 500; color: #374151; cursor: pointer; font-variant-numeric: tabular-nums; }
 .lq-check-all input,
 .lq-row-check { width: 14px; height: 14px; margin: 0; accent-color: #2563eb; cursor: pointer; }

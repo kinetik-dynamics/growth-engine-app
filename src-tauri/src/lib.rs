@@ -13,6 +13,7 @@ mod vercel;
 use db::Idea;
 use serde::Serialize;
 use serde_json::Value;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use store::{Config, Session};
@@ -1856,6 +1857,139 @@ fn open_data_folder(app: AppHandle) -> Result<(), String> {
     app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|e| e.to_string())
 }
 
+/* Lead export: the queue's selected rows, as CSV or Excel */
+
+/// Today's UTC date as `YYYY-MM-DD`, from the system clock (no extra crates).
+fn today_string() -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// RFC 4180 field quoting, with a leading quote to defuse spreadsheet formulas.
+fn csv_escape(cell: &str) -> String {
+    // Phone numbers like "+880 1712-345678" are left alone: digits and punctuation can't run code.
+    let phone_like = cell.chars().all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | ' ' | '(' | ')' | '.'));
+    let guarded = if !phone_like && cell.starts_with(|c: char| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r')) {
+        format!("'{cell}")
+    } else {
+        cell.to_string()
+    };
+    if guarded.contains(|c: char| matches!(c, '"' | ',' | '\n' | '\r')) {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
+    } else {
+        guarded
+    }
+}
+
+fn write_csv(path: &Path, rows: &[Vec<String>]) -> Result<(), String> {
+    let mut out = String::from('\u{FEFF}');
+    for (row_index, row) in rows.iter().enumerate() {
+        if row_index > 0 {
+            out.push_str("\r\n");
+        }
+        for (col_index, cell) in row.iter().enumerate() {
+            if col_index > 0 {
+                out.push(',');
+            }
+            out.push_str(&csv_escape(cell));
+        }
+    }
+    std::fs::write(path, out.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn write_xlsx(path: &Path, rows: &[Vec<String>]) -> Result<(), String> {
+    use rust_xlsxwriter::{Format, Workbook};
+    let mut workbook = Workbook::new();
+    let header_format = Format::new().set_bold();
+    {
+        let sheet = workbook.add_worksheet();
+        if let Some(header) = rows.first() {
+            for (col, cell) in header.iter().enumerate() {
+                sheet
+                    .write_string_with_format(0, col as u16, cell.as_str(), &header_format)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        for (row_index, row) in rows.iter().enumerate().skip(1) {
+            for (col, cell) in row.iter().enumerate() {
+                sheet
+                    .write_string(row_index as u32, col as u16, cell.as_str())
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        let _ = sheet.set_freeze_panes(1, 0);
+        sheet.autofit();
+    }
+    workbook.save(path).map_err(|e| e.to_string())
+}
+
+/// Saves the selected leads with a native save dialog; `None` when cancelled.
+#[tauri::command]
+async fn export_leads(app: AppHandle, format: String, rows: Vec<Vec<String>>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let is_xlsx = format == "xlsx";
+    let ext = if is_xlsx { "xlsx" } else { "csv" };
+    let default_name = format!("leads-{}.{}", today_string(), ext);
+    let filter = if is_xlsx { "Excel Workbook" } else { "CSV file" };
+
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Export leads")
+        .set_file_name(default_name)
+        .add_filter(filter, &[ext])
+        .blocking_save_file();
+
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let mut path = file_path.into_path().map_err(|e| e.to_string())?;
+    if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+        path.set_extension(ext);
+    }
+
+    if is_xlsx {
+        write_xlsx(&path, &rows)?;
+    } else {
+        write_csv(&path, &rows)?;
+    }
+
+    Ok(Some(path.display().to_string()))
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::csv_escape;
+
+    #[test]
+    fn csv_escape_quotes_and_guards() {
+        assert_eq!(csv_escape("plain"), "plain");
+        assert_eq!(csv_escape("a,b"), "\"a,b\"");
+        assert_eq!(csv_escape("a\"b"), "\"a\"\"b\"");
+        assert_eq!(csv_escape("a\nb"), "\"a\nb\"");
+        assert_eq!(csv_escape("=1+1"), "'=1+1");
+        assert_eq!(csv_escape("+x"), "'+x");
+        assert_eq!(csv_escape("-x"), "'-x");
+        assert_eq!(csv_escape("@x"), "'@x");
+        assert_eq!(csv_escape("=A,B"), "\"'=A,B\"");
+        assert_eq!(csv_escape("+880 1712-345678"), "+880 1712-345678");
+        assert_eq!(csv_escape("+cmd|x"), "'+cmd|x");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1957,6 +2091,7 @@ pub fn run() {
             pick_data_folder,
             change_data_location,
             open_data_folder,
+            export_leads,
             list_sites,
             get_site,
             create_site,

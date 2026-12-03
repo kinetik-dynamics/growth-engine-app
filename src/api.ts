@@ -728,6 +728,7 @@ export const api = {
   testImageApi: () => invoke<string>("test_image_api"),
   getDataLocation: () => invoke<DataLocation>("get_data_location"),
   pickDataFolder: () => invoke<string | null>("pick_data_folder"),
+  exportLeads: (format: "csv" | "xlsx", rows: string[][]) => invoke<string | null>("export_leads", { format, rows }),
   changeDataLocation: (path: string, mode: DataMoveMode) => invoke<DataLocation>("change_data_location", { path, mode }),
   openDataFolder: () => invoke<void>("open_data_folder"),
   listBackups: () => invoke<Backup[]>("list_backups"),
