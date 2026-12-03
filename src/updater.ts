@@ -1,8 +1,9 @@
-import { ref, readonly } from "vue";
+import { ref, readonly, shallowRef } from "vue";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
-const _update = ref<Update | null>(null);
+// shallowRef: a deep ref wraps Update in a Proxy, which breaks its private #rid field on downloadAndInstall().
+const _update = shallowRef<Update | null>(null);
 const _checking = ref(false);
 const _error = ref("");
 const _progress = ref(0);
