@@ -18,7 +18,7 @@ pub const BATCH_SIZE: usize = 5;
 const MAX_ABOUT_CHARS: usize = 500;
 
 /// True for null, blank text and empty lists.
-fn is_blank(value: &Value) -> bool {
+pub(crate) fn is_blank(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::String(text) => text.trim().is_empty(),
@@ -42,7 +42,7 @@ pub fn missing_fields(item: &Value) -> Vec<&'static str> {
 }
 
 /// One queue item picked by hand for research.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, serde::Serialize, Clone, Debug, PartialEq)]
 pub struct Target {
     #[serde(rename = "type")]
     pub kind: String,

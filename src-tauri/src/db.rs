@@ -335,6 +335,13 @@ CREATE TABLE IF NOT EXISTS lead_research (
     researched_at INTEGER NOT NULL,
     PRIMARY KEY (kind, item_id)
 );
+CREATE TABLE IF NOT EXISTS lead_signals (
+    kind          TEXT NOT NULL,
+    item_id       INTEGER NOT NULL,
+    payload       TEXT NOT NULL,
+    researched_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, item_id)
+);
 CREATE TABLE IF NOT EXISTS post_analytics (
     post_id             TEXT PRIMARY KEY,
     platform_post_id    TEXT,
@@ -1354,32 +1361,80 @@ pub fn mark_offer_synced(conn: &Connection, id: &str, remote_id: Option<i64>, sy
     .map_err(describe)
 }
 
-/* Lead research waiting to be sent to the main site */
+/* Lead research and signals waiting to be sent to the main site */
 
-/// What the research agent found for one queue item, not yet synced.
+/// What the research or signal agent found for one queue item, not yet synced.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingResearch {
     pub kind: String,
     pub id: i64,
-    /// The body for `/api/leads/research`: type, id and the fields found.
+    /// The body for `/api/leads/research` (type, id and the fields found) or
+    /// `/api/leads/signals` (type, id and the signals).
     pub payload: serde_json::Value,
+    /// When the agent found it.
     pub researched_at: u64,
+}
+
+/// The two kinds of finding; both tables have the same columns.
+#[derive(Clone, Copy)]
+enum Findings {
+    Research,
+    Signals,
+}
+
+impl Findings {
+    fn table(self) -> &'static str {
+        match self {
+            Findings::Research => "lead_research",
+            Findings::Signals => "lead_signals",
+        }
+    }
 }
 
 /// Keeps the findings for an item; a newer run replaces an unsynced older one.
 pub fn save_lead_research(conn: &Connection, kind: &str, id: i64, payload: &serde_json::Value, researched_at: u64) -> Result<(), String> {
+    save_findings(conn, Findings::Research, kind, id, payload, researched_at)
+}
+
+pub fn pending_lead_research(conn: &Connection) -> Result<Vec<PendingResearch>, String> {
+    pending_findings(conn, Findings::Research)
+}
+
+/// Forgets findings that reached the main site.
+pub fn clear_lead_research(conn: &Connection, sent: &[PendingResearch]) -> Result<(), String> {
+    clear_findings(conn, Findings::Research, sent)
+}
+
+/// Keeps the signals found for an item; a newer run replaces an unsynced older one.
+pub fn save_lead_signals(conn: &Connection, kind: &str, id: i64, payload: &serde_json::Value, found_at: u64) -> Result<(), String> {
+    save_findings(conn, Findings::Signals, kind, id, payload, found_at)
+}
+
+pub fn pending_lead_signals(conn: &Connection) -> Result<Vec<PendingResearch>, String> {
+    pending_findings(conn, Findings::Signals)
+}
+
+/// Forgets signals that reached the main site.
+pub fn clear_lead_signals(conn: &Connection, sent: &[PendingResearch]) -> Result<(), String> {
+    clear_findings(conn, Findings::Signals, sent)
+}
+
+fn save_findings(conn: &Connection, which: Findings, kind: &str, id: i64, payload: &serde_json::Value, at: u64) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO lead_research (kind, item_id, payload, researched_at) VALUES (?1, ?2, ?3, ?4) \
-         ON CONFLICT(kind, item_id) DO UPDATE SET payload = excluded.payload, researched_at = excluded.researched_at",
-        params![kind, id, payload.to_string(), researched_at as i64],
+        &format!(
+            "INSERT INTO {} (kind, item_id, payload, researched_at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(kind, item_id) DO UPDATE SET payload = excluded.payload, researched_at = excluded.researched_at",
+            which.table()
+        ),
+        params![kind, id, payload.to_string(), at as i64],
     )
     .map(|_| ())
     .map_err(describe)
 }
 
-pub fn pending_lead_research(conn: &Connection) -> Result<Vec<PendingResearch>, String> {
+fn pending_findings(conn: &Connection, which: Findings) -> Result<Vec<PendingResearch>, String> {
     let mut statement = conn
-        .prepare("SELECT kind, item_id, payload, researched_at FROM lead_research ORDER BY researched_at, rowid")
+        .prepare(&format!("SELECT kind, item_id, payload, researched_at FROM {} ORDER BY researched_at, rowid", which.table()))
         .map_err(describe)?;
     let rows = statement
         .query_map([], |row| {
@@ -1397,11 +1452,10 @@ pub fn pending_lead_research(conn: &Connection) -> Result<Vec<PendingResearch>, 
     Ok(rows)
 }
 
-/// Forgets findings that reached the main site.
-pub fn clear_lead_research(conn: &Connection, sent: &[PendingResearch]) -> Result<(), String> {
+fn clear_findings(conn: &Connection, which: Findings, sent: &[PendingResearch]) -> Result<(), String> {
+    let sql = format!("DELETE FROM {} WHERE kind = ?1 AND item_id = ?2 AND researched_at = ?3", which.table());
     for item in sent {
-        conn.execute("DELETE FROM lead_research WHERE kind = ?1 AND item_id = ?2 AND researched_at = ?3", params![item.kind, item.id, item.researched_at as i64])
-            .map_err(describe)?;
+        conn.execute(&sql, params![item.kind, item.id, item.researched_at as i64]).map_err(describe)?;
     }
     Ok(())
 }
@@ -1861,6 +1915,22 @@ mod tests {
 
         delete_skill(&conn, &punchy.id).unwrap();
         assert!(channel_skills(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn research_and_signals_wait_apart_until_synced() {
+        let conn = memory_db();
+        save_lead_research(&conn, "lead", 1, &serde_json::json!({ "email": "a@b.co" }), 10).unwrap();
+        save_lead_signals(&conn, "lead", 1, &serde_json::json!({ "signals": { "items": [] } }), 20).unwrap();
+        save_lead_signals(&conn, "lead", 1, &serde_json::json!({ "signals": { "summary": "newer" } }), 30).unwrap();
+
+        let signals = pending_lead_signals(&conn).unwrap();
+        assert_eq!(signals.len(), 1, "a newer run replaces the unsynced one");
+        assert_eq!((signals[0].researched_at, signals[0].payload["signals"]["summary"].as_str()), (30, Some("newer")));
+
+        clear_lead_signals(&conn, &signals).unwrap();
+        assert!(pending_lead_signals(&conn).unwrap().is_empty());
+        assert_eq!(pending_lead_research(&conn).unwrap().len(), 1, "research is kept");
     }
 
     #[test]

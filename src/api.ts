@@ -567,6 +567,9 @@ export interface QueueItem {
   company_details: string | null;
   contacts: KeyPerson[] | null;
   researched_at: string | null;
+  /** What the signal agent found on the sites picked in Settings > Signals. */
+  signals?: LeadSignals | null;
+  signals_checked_at?: string | null;
   /** When the item was last sent to the Email Tool, if ever. */
   email_tool_sent_at?: string | null;
   /** Research found in the app that has not been synced to the website yet. */
@@ -599,7 +602,68 @@ export interface SyncSummary {
   sent: number;
   updated: number;
   fieldsFilled: number;
+  /** Items whose signals were sent. */
+  signalsSent: number;
 }
+
+export type SignalKind = "post" | "hiring" | "looking_for" | "topic" | "news" | "other";
+
+/** Something a lead posted, is hiring for or is looking for, found on one of the signal sites. */
+export interface Signal {
+  kind: SignalKind;
+  title: string;
+  summary: string | null;
+  url: string | null;
+  /** The signal site it was found on, e.g. LinkedIn. */
+  source: string | null;
+  date: string | null;
+  /** The offers and ICPs it relates to; both empty means it relates to none. */
+  offers: Named[];
+  icps: Named[];
+}
+
+export interface LeadSignals {
+  summary: string | null;
+  /** Which offer to lead with and the hook for the email. */
+  email_angle: string | null;
+  items: Signal[];
+}
+
+/** A website the signal agent may search. */
+export interface SignalSite {
+  name: string;
+  domain: string;
+  /** What to look for there. */
+  focus: string;
+}
+
+export interface SignalSites {
+  sites: SignalSite[];
+  isDefault: boolean;
+}
+
+export interface SignalOptions {
+  provider: string;
+  /** The most leads to check in this run; null means all. */
+  limit: number | null;
+  /** Check leads that were checked before too. */
+  includeChecked: boolean;
+  /** Check only these items (ignores the limit and history). */
+  only: ResearchTarget[];
+}
+
+export interface SignalPlan {
+  total: number;
+  needing: number;
+  /** Leads skipped because they were checked before. */
+  alreadyChecked: number;
+  /** The names of the sites the agent searches. */
+  sites: string[];
+}
+
+export type SignalOutcome =
+  | { kind: "done"; checked: number; withSignals: number; signals: number; related: number; failed: number; cancelled: boolean; denied: string[]; retry: ResearchTarget[] }
+  | { kind: "permissionNeeded"; provider: string; tools: string[] };
 
 /** A person worth approaching at a company, found by the research agent. */
 export interface KeyPerson {
@@ -640,7 +704,7 @@ export interface ResearchPlan {
 }
 
 export type ResearchOutcome =
-  | { kind: "done"; checked: number; updated: number; fieldsFilled: number; failed: number; cancelled: boolean }
+  | { kind: "done"; checked: number; updated: number; fieldsFilled: number; failed: number; cancelled: boolean; denied: string[]; retry: ResearchTarget[] }
   | { kind: "permissionNeeded"; provider: string; tools: string[] };
 
 export interface PipelineStage {
@@ -721,6 +785,11 @@ export const api = {
   researchPlan: (includeResearched: boolean, only: ResearchTarget[]) =>
     invoke<ResearchPlan>("research_plan", { includeResearched, only }),
   researchLeads: (options: ResearchOptions) => invoke<ResearchOutcome>("research_leads", { request: options }),
+  getSignalSites: () => invoke<SignalSites>("get_signal_sites"),
+  saveSignalSites: (sites: SignalSite[]) => invoke<SignalSites>("save_signal_sites", { sites }),
+  resetSignalSites: () => invoke<SignalSites>("reset_signal_sites"),
+  signalsPlan: (includeChecked: boolean, only: ResearchTarget[]) => invoke<SignalPlan>("signals_plan", { includeChecked, only }),
+  findSignals: (options: SignalOptions) => invoke<SignalOutcome>("find_signals", { request: options }),
   listOfferSkills: () => invoke<Skill[]>("list_offer_skills"),
   createOfferSkill: (name: string, content: string) => invoke<Skill>("create_offer_skill", { name, content }),
   updateOfferSkill: (id: string, name: string, content: string) => invoke<Skill>("update_offer_skill", { id, name, content }),

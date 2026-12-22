@@ -1,16 +1,27 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { api, errorMessage, type CliStatus, type PlanProgress, type ResearchPlan, type ResearchTarget } from "../api";
+import { api, errorMessage, type CliStatus, type PlanProgress, type ResearchOutcome, type ResearchTarget, type SignalOutcome } from "../api";
 import Icon from "../components/Icon.vue";
 import SectionCard from "../components/SectionCard.vue";
+import { settingsSection } from "../settingsNav";
 
-/** When not empty, only these leads are researched. */
-const props = defineProps<{ targets?: { type: "lead" | "prospect"; id: number; name: string }[] }>();
+/**
+ * One page for both agent runs on the Queue: "research" fills empty fields,
+ * "signals" looks for posts, hiring and needs on the sites in Settings > Signals.
+ * When `targets` is not empty, only those leads are checked.
+ */
+const props = withDefaults(defineProps<{ targets?: { type: "lead" | "prospect"; id: number; name: string }[]; mode?: "research" | "signals" }>(), {
+  targets: () => [],
+  mode: "research",
+});
 const emit = defineEmits<{ close: []; changed: []; openSettings: [] }>();
 
+const signalsMode = computed(() => props.mode === "signals");
 const LIMITS = [10, 20, 30, 50, 100, 0];
-const LIMIT_KEY = "research.limit";
+const LIMIT_KEY = props.mode === "signals" ? "signals.limit" : "research.limit";
+/** Leads per agent run, as the app batches them. */
+const BATCH = props.mode === "signals" ? 3 : 5;
 
 function savedLimit() {
   try {
@@ -34,7 +45,36 @@ const pickedNames = computed(() => {
 });
 /** 0 means every lead. */
 const limit = ref(savedLimit());
+/** Also take leads researched (or checked for signals) before. */
 const includeResearched = ref(false);
+
+/** What a run would cover, the same shape for both modes. */
+interface Plan {
+  total: number;
+  needing: number;
+  /** Leads skipped because they were researched or checked before. */
+  alreadyResearched: number;
+  /** Research: the empty fields and how many leads miss each. */
+  fields: { field: string; count: number }[];
+  /** Signals: the names of the sites the agent searches. */
+  sites: string[];
+}
+
+async function fetchPlan(): Promise<Plan> {
+  if (signalsMode.value) {
+    const found = await api.signalsPlan(includeResearched.value, only.value);
+    return { total: found.total, needing: found.needing, alreadyResearched: found.alreadyChecked, fields: [], sites: found.sites };
+  }
+  return { ...(await api.researchPlan(includeResearched.value, only.value)), sites: [] };
+}
+
+type Done<T> = Extract<T, { kind: "done" }>;
+type Result = Done<ResearchOutcome> | Done<SignalOutcome>;
+
+function openSignalSettings() {
+  settingsSection.value = "signals";
+  emit("openSettings");
+}
 
 const FIELD_LABELS: Record<string, string> = {
   email: "Email",
@@ -51,7 +91,7 @@ const FIELD_LABELS: Record<string, string> = {
 const loading = ref(true);
 const error = ref("");
 const clis = ref<CliStatus[]>([]);
-const plan = ref<ResearchPlan | null>(null);
+const plan = ref<Plan | null>(null);
 const provider = ref("");
 
 const generating = ref(false);
@@ -65,7 +105,7 @@ const elapsed = ref(0);
 /** Elapsed seconds at the agent's last sign of life. */
 const lastSign = ref(0);
 const neededTools = ref<string[]>([]);
-const result = ref<{ checked: number; updated: number; fieldsFilled: number; failed: number; cancelled: boolean } | null>(null);
+const result = ref<Result | null>(null);
 let timer: number | undefined;
 let unlisten: UnlistenFn | undefined;
 
@@ -79,7 +119,16 @@ const toResearch = computed(() => {
 });
 const silentFor = computed(() => elapsed.value - lastSign.value);
 const silentLabel = computed(() => `${Math.floor(silentFor.value / 60)}:${String(silentFor.value % 60).padStart(2, "0")}`);
-const batches = computed(() => Math.ceil(toResearch.value / 5));
+const batches = computed(() => Math.ceil(toResearch.value / BATCH));
+const resultText = computed(() => {
+  const done = result.value;
+  if (!done) return "";
+  const leads = (count: number) => `${count} ${count === 1 ? "lead" : "leads"}`;
+  if ("withSignals" in done) {
+    return `Checked ${leads(done.checked)} and found ${done.signals} ${done.signals === 1 ? "signal" : "signals"} for ${leads(done.withSignals)}, ${done.related} related to your offers or ICPs. The signals are saved in this app; press Sync to website on the Queue to send them.`;
+  }
+  return `Checked ${leads(done.checked)}, updated ${done.updated} and filled ${done.fieldsFilled} ${done.fieldsFilled === 1 ? "field" : "fields"}. The findings are saved in this app; press Sync to website on the Queue to send them.`;
+});
 
 watch(limit, (value) => {
   try {
@@ -91,7 +140,7 @@ watch(limit, (value) => {
 
 async function loadPlan() {
   try {
-    plan.value = await api.researchPlan(includeResearched.value, only.value);
+    plan.value = await fetchPlan();
   } catch (caught) {
     error.value = errorMessage(caught);
   }
@@ -107,7 +156,7 @@ watch(
 onMounted(async () => {
   unlisten = await listen<PlanProgress>("plan-progress", ({ payload }) => onProgress(payload));
   try {
-    const [detected, found] = await Promise.all([api.detectClis(), api.researchPlan(includeResearched.value, only.value)]);
+    const [detected, found] = await Promise.all([api.detectClis(), fetchPlan()]);
     clis.value = detected;
     plan.value = found;
     provider.value = installed.value[0]?.id ?? "";
@@ -134,9 +183,17 @@ function onProgress(progress: PlanProgress) {
   }
 }
 
-async function start() {
+/**
+ * Leads whose answers may be incomplete because the agent was refused a tool
+ * but still answered. "Allow and run again" checks only these.
+ */
+const retryTargets = ref<ResearchTarget[]>([]);
+
+/** Runs the agent; `retry` checks only those leads, ignoring the limit and history. */
+async function start(retry: ResearchTarget[] = []) {
   error.value = "";
   neededTools.value = [];
+  retryTargets.value = [];
   activity.value = [];
   liveText.value = "";
   result.value = null;
@@ -146,14 +203,16 @@ async function start() {
   generating.value = true;
   timer = window.setInterval(() => elapsed.value++, 1000);
   try {
-    const outcome = await api.researchLeads({
-      provider: provider.value,
-      limit: handPicked.value || !limit.value ? null : limit.value,
-      includeResearched: includeResearched.value,
-      only: only.value,
-    });
+    const targets = retry.length ? retry : only.value;
+    const runLimit = targets.length || !limit.value ? null : limit.value;
+    const outcome = signalsMode.value
+      ? await api.findSignals({ provider: provider.value, limit: runLimit, includeChecked: includeResearched.value, only: targets })
+      : await api.researchLeads({ provider: provider.value, limit: runLimit, includeResearched: includeResearched.value, only: targets });
     if (outcome.kind === "done") {
       result.value = outcome;
+      // Refused but still answered: keep the answers, and offer to allow and redo those leads.
+      neededTools.value = outcome.denied;
+      retryTargets.value = outcome.retry;
       emit("changed");
       await loadPlan();
     } else {
@@ -183,7 +242,12 @@ async function allowAndRetry() {
     error.value = errorMessage(caught);
     return;
   }
-  await start();
+  await start(retryTargets.value);
+}
+
+function dismissPermission() {
+  neededTools.value = [];
+  retryTargets.value = [];
 }
 </script>
 
@@ -196,10 +260,25 @@ async function allowAndRetry() {
         </button>
         <div style="min-width: 0">
           <div class="wp-title-row">
-            <h1>{{ single ? "Research lead" : handPicked ? `Research ${picked.length} selected leads` : "Research leads" }}</h1>
-            <span class="pw-agent-badge"><Icon name="sparkles" :size="11" /> Research agent</span>
+            <template v-if="signalsMode">
+              <h1>{{ single ? "Find signals" : handPicked ? `Find signals for ${picked.length} selected leads` : "Find signals" }}</h1>
+              <span class="pw-agent-badge"><Icon name="radio" :size="11" /> Signal agent</span>
+            </template>
+            <template v-else>
+              <h1>{{ single ? "Research lead" : handPicked ? `Research ${picked.length} selected leads` : "Research leads" }}</h1>
+              <span class="pw-agent-badge"><Icon name="sparkles" :size="11" /> Research agent</span>
+            </template>
           </div>
-          <p class="wp-subtitle">
+          <p v-if="signalsMode" class="wp-subtitle">
+            {{
+              single
+                ? `Your AI agent looks for what ${picked[0].name} posted, is hiring for or is looking for, and tags it with your offers and ICPs.`
+                : handPicked
+                  ? `Your AI agent looks for what the ${picked.length} leads you selected posted, are hiring for or are looking for, and tags it with your offers and ICPs.`
+                  : "Your AI agent looks for what the leads in the Queue posted, are hiring for or are looking for, and tags it with your offers and ICPs."
+            }}
+          </p>
+          <p v-else class="wp-subtitle">
             {{
               single
                 ? `Your AI agent looks up ${picked[0].name} and fills the fields that are still empty.`
@@ -231,9 +310,9 @@ async function allowAndRetry() {
               :title="single ? 'The lead' : handPicked ? 'Selected leads' : 'What the agent checks'"
               :hint="
                 single
-                  ? 'Only this lead is researched, even if it was researched before.'
+                  ? `Only this lead is ${signalsMode ? 'checked' : 'researched'}, even if it was ${signalsMode ? 'checked' : 'researched'} before.`
                   : handPicked
-                    ? 'Only these leads are researched, even if they were researched before.'
+                    ? `Only these leads are ${signalsMode ? 'checked' : 'researched'}, even if they were ${signalsMode ? 'checked' : 'researched'} before.`
                     : 'The Queue is read from the main site each time you start. Findings stay in this app until you sync them.'
               "
             >
@@ -243,7 +322,7 @@ async function allowAndRetry() {
                   <dd>{{ handPicked ? picked.length : (plan?.total ?? 0) }}</dd>
                 </div>
                 <div>
-                  <dt><Icon name="search" :size="12" /> To research</dt>
+                  <dt><Icon name="search" :size="12" /> {{ signalsMode ? "To check" : "To research" }}</dt>
                   <dd>{{ toResearch }}</dd>
                 </div>
                 <div>
@@ -258,7 +337,28 @@ async function allowAndRetry() {
                   {{ FIELD_LABELS[item.field] ?? item.field }}{{ single ? "" : ` · ${item.count}` }}
                 </span>
               </div>
-              <div v-if="plan && !plan.needing" class="wp-alert wp-alert-info" role="status" style="margin-top: 12px">
+              <template v-if="signalsMode && plan">
+                <div v-if="plan.sites.length" class="rl-fields">
+                  <span v-for="name in plan.sites" :key="name" class="bp-chip">{{ name }}</span>
+                </div>
+                <div v-else class="wp-alert wp-alert-error" role="alert" style="margin-top: 12px">
+                  <Icon name="alertCircle" :size="16" />
+                  <span>There are no websites to search. Add some in Settings &gt; Signals.</span>
+                </div>
+                <div v-if="!plan.needing" class="wp-alert wp-alert-info" role="status" style="margin-top: 12px">
+                  <Icon name="checkCircle" :size="16" />
+                  <span v-if="plan.alreadyResearched">
+                    Every lead was checked for signals before ({{ plan.alreadyResearched }}). Tick "Include leads checked before" to check them again.
+                  </span>
+                  <span v-else>There are no leads to check.</span>
+                </div>
+                <p class="wp-muted" style="margin-top: 12px">
+                  The agent searches only the websites above and drops links to any other site. Leads are checked three at a time and each batch is
+                  kept in this app as soon as it finishes.
+                  <button type="button" class="lq-linkbtn" @click="openSignalSettings">Edit the websites</button>
+                </p>
+              </template>
+              <div v-else-if="plan && !plan.needing" class="wp-alert wp-alert-info" role="status" style="margin-top: 12px">
                 <Icon name="checkCircle" :size="16" />
                 <span v-if="single">This lead already has all of its fields. Nothing to research.</span>
                 <span v-else-if="handPicked">The selected leads already have all of their fields. Nothing to research.</span>
@@ -267,7 +367,7 @@ async function allowAndRetry() {
                 </span>
                 <span v-else>Every lead already has all of its fields. Nothing to research.</span>
               </div>
-              <p v-else-if="!single" class="wp-muted" style="margin-top: 12px">
+              <p v-else-if="!single && !signalsMode" class="wp-muted" style="margin-top: 12px">
                 Leads are researched five at a time, and each batch is kept in this app as soon as it finishes. Only empty fields are filled; nothing
                 you already have is overwritten. The instructions come from Settings &gt; Prompts.
               </p>
@@ -277,11 +377,11 @@ async function allowAndRetry() {
               v-if="!handPicked"
               icon="hash"
               title="Leads per run"
-              hint="Research searches the web, so a big queue takes a long time. Leads left over stay for the next run."
+              :hint="`${signalsMode ? 'Finding signals' : 'Research'} searches the web, so a big queue takes a long time. Leads left over stay for the next run.`"
             >
               <div class="rl-run">
                 <label class="wp-field rl-limit">
-                  <span>Research up to</span>
+                  <span>{{ signalsMode ? "Check up to" : "Research up to" }}</span>
                   <select v-model.number="limit" class="wp-input" :disabled="generating">
                     <option v-for="option in LIMITS" :key="option" :value="option">{{ option ? `${option} leads` : "All leads" }}</option>
                   </select>
@@ -289,17 +389,24 @@ async function allowAndRetry() {
                 <label class="rl-check">
                   <input v-model="includeResearched" type="checkbox" :disabled="generating" />
                   <span>
-                    Include leads researched before
-                    <small v-if="plan?.alreadyResearched || includeResearched">Searched leads are marked, so they are skipped by default.</small>
+                    {{ signalsMode ? "Include leads checked before" : "Include leads researched before" }}
+                    <small v-if="plan?.alreadyResearched || includeResearched">
+                      {{ signalsMode ? "New signals go on top of the ones found before." : "Searched leads are marked, so they are skipped by default." }}
+                    </small>
                   </span>
                 </label>
               </div>
               <p v-if="plan?.alreadyResearched && !includeResearched" class="wp-muted" style="margin-top: 10px">
-                {{ plan.alreadyResearched }} {{ plan.alreadyResearched === 1 ? "lead was" : "leads were" }} researched before and will be skipped.
+                {{ plan.alreadyResearched }} {{ plan.alreadyResearched === 1 ? "lead was" : "leads were" }}
+                {{ signalsMode ? "checked for signals" : "researched" }} before and will be skipped.
               </p>
             </SectionCard>
 
-            <SectionCard icon="bot" title="AI agent" hint="Agents come from the CLIs detected in Settings > AI agents. Research needs one that can search the web.">
+            <SectionCard
+              icon="bot"
+              title="AI agent"
+              :hint="`Agents come from the CLIs detected in Settings > AI agents. ${signalsMode ? 'Finding signals' : 'Research'} needs one that can search the web.`"
+            >
               <label v-if="installed.length" class="wp-field">
                 <span>Agent</span>
                 <select v-model="provider" class="wp-input" :disabled="generating">
@@ -322,7 +429,7 @@ async function allowAndRetry() {
               :hint="`Elapsed ${elapsedLabel}`"
             >
               <template v-if="generating" #action>
-                <button class="wp-btn" :disabled="stopping" @click="stop">{{ stopping ? "Stopping…" : "Stop researching" }}</button>
+                <button class="wp-btn" :disabled="stopping" @click="stop">{{ stopping ? "Stopping…" : signalsMode ? "Stop checking" : "Stop researching" }}</button>
               </template>
               <div class="wp-details">
                 <ol ref="activityBox" class="activity rl-activity" aria-live="polite">
@@ -337,7 +444,7 @@ async function allowAndRetry() {
                   <span>Live output from {{ providerName }}</span>
                   <pre ref="liveBox" class="live-output" tabindex="0">{{ liveText }}</pre>
                 </div>
-                <p v-else-if="generating" class="wp-muted">Nothing written yet. Research runs search the web, so the first batch can take a few minutes.</p>
+                <p v-else-if="generating" class="wp-muted">Nothing written yet. These runs search the web, so the first batch can take a few minutes.</p>
                 <p v-if="generating && silentFor >= 30" class="wp-muted" role="status">
                   No new activity for {{ silentLabel }}. {{ providerName }} may be waiting on its model. If it stays silent for 4 minutes the run is stopped
                   and you can try again or pick another agent.
@@ -348,12 +455,10 @@ async function allowAndRetry() {
             <div v-if="result && !generating" class="wp-alert wp-alert-info" role="status">
               <Icon name="checkCircle" :size="16" />
               <div class="wp-details">
-                <b>{{ result.cancelled ? "Stopped early" : "Research finished" }}</b>
+                <b>{{ result.cancelled ? "Stopped early" : signalsMode ? "Signal check finished" : "Research finished" }}</b>
                 <p>
-                  Checked {{ result.checked }} {{ result.checked === 1 ? "lead" : "leads" }}, updated {{ result.updated }} and filled
-                  {{ result.fieldsFilled }} {{ result.fieldsFilled === 1 ? "field" : "fields" }}. The findings are saved in this app; press
-                  <b>Sync to website</b> on the Queue to send them.
-                  <template v-if="result.failed">{{ result.failed }} could not be researched; run it again to retry them.</template>
+                  {{ resultText }}
+                  <template v-if="result.failed">{{ result.failed }} could not be {{ signalsMode ? "checked" : "researched" }}; run it again to retry them.</template>
                 </p>
               </div>
             </div>
@@ -365,12 +470,22 @@ async function allowAndRetry() {
                 <p>
                   {{ providerName }} asked to use
                   <template v-for="(tool, index) in neededTools" :key="tool"><code class="wp-code">{{ tool }}</code>{{ index < neededTools.length - 1 ? ", " : "" }}</template>.
-                  It runs in the background and can't ask you directly, so the request was denied and no research came back.
+                  It runs in the background and can't ask you directly, so the request was denied
+                  <template v-if="retryTargets.length">
+                    and it answered with only what it could find without it. What it found is saved, but
+                    {{ retryTargets.length === 1 ? "1 lead" : `${retryTargets.length} leads` }} may be incomplete.
+                  </template>
+                  <template v-else>and nothing came back.</template>
                 </p>
-                <p class="wp-muted">You can revoke this later in Settings &gt; AI agents.</p>
+                <p class="wp-muted">
+                  <template v-if="retryTargets.length">Allowing runs only those {{ retryTargets.length === 1 ? "lead" : "leads" }} again. </template>
+                  You can revoke this later in Settings &gt; AI agents.
+                </p>
                 <div class="wp-actions">
-                  <button class="wp-btn wp-btn-primary" @click="allowAndRetry">Allow and run again</button>
-                  <button class="wp-btn" @click="neededTools = []">Don't allow</button>
+                  <button class="wp-btn wp-btn-primary" @click="allowAndRetry">
+                    {{ retryTargets.length ? `Allow and check ${retryTargets.length === 1 ? "it" : "them"} again` : "Allow and run again" }}
+                  </button>
+                  <button class="wp-btn" @click="dismissPermission">{{ retryTargets.length ? "Keep what was found" : "Don't allow" }}</button>
                 </div>
               </div>
             </div>
@@ -382,11 +497,23 @@ async function allowAndRetry() {
     <footer class="pw-foot">
       <button class="wp-btn" :disabled="generating" @click="emit('close')">{{ result ? "Back to Queue" : "Cancel" }}</button>
       <div class="pw-foot-right">
-        <span v-if="!loading && !provider" class="wp-muted">Pick an AI agent to research the leads.</span>
-        <button class="wp-btn wp-btn-primary" :disabled="loading || generating || !provider || !toResearch" @click="start">
+        <span v-if="!loading && !provider" class="wp-muted">Pick an AI agent to {{ signalsMode ? "check" : "research" }} the leads.</span>
+        <button
+          class="wp-btn wp-btn-primary"
+          :disabled="loading || generating || !provider || !toResearch || (signalsMode && !plan?.sites.length)"
+          @click="start()"
+        >
           <span v-if="generating" class="spinner" style="width: 13px; height: 13px; border-width: 1.5px"></span>
-          <Icon v-else name="sparkles" :size="14" />
-          {{ generating ? "Researching…" : error || neededTools.length ? "Try again" : `Research ${toResearch} ${toResearch === 1 ? "lead" : "leads"}` }}
+          <Icon v-else :name="signalsMode ? 'radio' : 'sparkles'" :size="14" />
+          {{
+            generating
+              ? signalsMode
+                ? "Checking…"
+                : "Researching…"
+              : error || neededTools.length
+                ? "Try again"
+                : `${signalsMode ? "Find signals for" : "Research"} ${toResearch} ${toResearch === 1 ? "lead" : "leads"}`
+          }}
         </button>
       </div>
     </footer>

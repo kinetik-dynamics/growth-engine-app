@@ -15,6 +15,7 @@ import Icon from "../components/Icon.vue";
 import SkillsPanel from "../components/SkillsPanel.vue";
 import ImageApiPanel from "../components/ImageApiPanel.vue";
 import ResearchPromptPanel from "../components/ResearchPromptPanel.vue";
+import SignalSitesPanel from "../components/SignalSitesPanel.vue";
 import DataFolderPanel from "../components/DataFolderPanel.vue";
 import VercelPanel from "../components/VercelPanel.vue";
 import type { IconName } from "../icons";
@@ -36,8 +37,10 @@ const offerSkillDirty = ref(false);
 const siteSkillCount = ref<number | null>(null);
 const siteSkillDirty = ref(false);
 const promptDirty = ref(false);
+const signalSiteCount = ref<number | null>(null);
+const signalDirty = ref(false);
 watch(
-  () => skillDirty.value || offerSkillDirty.value || siteSkillDirty.value || promptDirty.value,
+  () => skillDirty.value || offerSkillDirty.value || siteSkillDirty.value || promptDirty.value || signalDirty.value,
   (unsaved) => (settingsUnsaved.value = unsaved),
 );
 onUnmounted(() => (settingsUnsaved.value = false));
@@ -170,6 +173,17 @@ const NAV = computed<{ id: Tab; label: string; icon: IconName; sub: string; dot?
     icon: "terminal",
     sub: promptDirty.value ? "Unsaved changes" : "Lead research",
     dot: promptDirty.value ? "warn" : undefined,
+  },
+  {
+    id: "signals",
+    label: "Signals",
+    icon: "radio",
+    sub: signalDirty.value
+      ? "Unsaved changes"
+      : signalSiteCount.value === null
+        ? "Websites to search for signals"
+        : `${signalSiteCount.value} ${signalSiteCount.value === 1 ? "website" : "websites"}`,
+    dot: signalDirty.value ? "warn" : undefined,
   },
   {
     id: "agents",
@@ -308,6 +322,9 @@ onMounted(async () => {
 
         <!-- Prompts: kept mounted so an open edit survives switching sections -->
         <ResearchPromptPanel v-show="tab === 'prompts'" @dirty="promptDirty = $event" />
+
+        <!-- Signal websites: kept mounted like the prompt -->
+        <SignalSitesPanel v-show="tab === 'signals'" @dirty="signalDirty = $event" @count="signalSiteCount = $event" />
 
         <!-- Image API -->
         <ImageApiPanel v-if="tab === 'images'" @status="imageApi = $event" />

@@ -65,7 +65,7 @@ pub struct DraftedOffer {
 
 /// Keeps only the listed fields of `item` that have a value, each cut to a
 /// readable length.
-fn pick(item: &Value, fields: &[&str]) -> Value {
+pub(crate) fn pick(item: &Value, fields: &[&str]) -> Value {
     let mut picked = Map::new();
     for field in fields {
         let value = match &item[*field] {

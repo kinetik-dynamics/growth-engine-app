@@ -5,6 +5,7 @@ mod db;
 mod image;
 mod offers;
 mod research;
+mod signals;
 mod plan;
 mod sites;
 mod store;
@@ -152,7 +153,7 @@ async fn site_page(app: AppHandle, page: String) -> Result<Value, String> {
     let mut result = api::get(&config.session.base_url, &config.token, &format!("/api/app/{page}")).await?;
     if page == "queue" {
         if let Some(items) = result["items"].as_array_mut() {
-            research::overlay(items, &db::pending_lead_research(&store::database(&app)?)?);
+            overlay_pending(&app, items)?;
         }
     }
     if page == "publish" {
@@ -838,12 +839,20 @@ struct ResearchPlan {
     fields: Vec<FieldCount>,
 }
 
-/// The queue items as the main site lists them, with research that is not
-/// synced yet shown on top.
+/// Shows research and signals that are not synced yet on the queue items.
+fn overlay_pending(app: &AppHandle, items: &mut [Value]) -> Result<(), String> {
+    let conn = store::database(app)?;
+    research::overlay(items, &db::pending_lead_research(&conn)?);
+    signals::overlay(items, &db::pending_lead_signals(&conn)?);
+    Ok(())
+}
+
+/// The queue items as the main site lists them, with research and signals
+/// that are not synced yet shown on top.
 async fn queue_items(app: &AppHandle, config: &Config) -> Result<Vec<Value>, String> {
     let queue = api::get(&config.session.base_url, &config.token, "/api/app/queue").await?;
     let mut items = queue["items"].as_array().cloned().unwrap_or_default();
-    research::overlay(&mut items, &db::pending_lead_research(&store::database(app)?)?);
+    overlay_pending(app, &mut items)?;
     Ok(items)
 }
 
@@ -868,10 +877,17 @@ async fn research_plan(app: AppHandle, include_researched: bool, only: Option<Ve
     Ok(ResearchPlan { total, needing: work.len(), already_researched: with_gaps - work.len(), fields: counts })
 }
 
-/// How many items have research waiting to be synced.
+/// How many items have research or signals waiting to be synced.
 #[tauri::command]
 fn pending_research_count(app: AppHandle) -> Result<usize, String> {
-    Ok(db::pending_lead_research(&store::database(&app)?)?.len())
+    let conn = store::database(&app)?;
+    let mut keys: Vec<(String, i64)> = db::pending_lead_research(&conn)?.into_iter().map(|found| (found.kind, found.id)).collect();
+    for found in db::pending_lead_signals(&conn)? {
+        if !keys.contains(&(found.kind.clone(), found.id)) {
+            keys.push((found.kind, found.id));
+        }
+    }
+    Ok(keys.len())
 }
 
 #[derive(Serialize)]
@@ -880,32 +896,41 @@ struct SyncSummary {
     sent: usize,
     updated: usize,
     fields_filled: usize,
+    /// Items whose signals were sent.
+    signals_sent: usize,
+}
+
+fn sync_failed(what: &str, error: String) -> String {
+    format!(
+        "Couldn't sync the {what}. {error}\nIf it says 404 or 500, the website needs the latest update: deploy it and run `php artisan migrate`. Nothing was lost; sync again once it is fixed."
+    )
 }
 
 /// How many items go to the main site in one request (its limit is 50).
 const RESEARCH_PER_SYNC: usize = 25;
 
-/// Sends the research found so far to the main site, which fills only the
-/// fields that are still blank there. Sent findings are forgotten locally;
-/// anything that fails to send stays for the next try.
+/// Sends the research and signals found so far to the main site. Research
+/// fills only the fields that are still blank there; signals go on top of
+/// the saved ones. Sent findings are forgotten locally; anything that fails
+/// to send stays for the next try.
 #[tauri::command]
 async fn sync_lead_research(app: AppHandle) -> Result<SyncSummary, String> {
     let config = signed_in(&app)?;
-    let pending = db::pending_lead_research(&store::database(&app)?)?;
-    if pending.is_empty() {
-        return Err("There is no new research to sync.".into());
+    let (pending, pending_signals) = {
+        let conn = store::database(&app)?;
+        (db::pending_lead_research(&conn)?, db::pending_lead_signals(&conn)?)
+    };
+    if pending.is_empty() && pending_signals.is_empty() {
+        return Err("There is no new research or signals to sync.".into());
     }
 
-    let mut summary = SyncSummary { sent: 0, updated: 0, fields_filled: 0 };
+    let mut summary = SyncSummary { sent: 0, updated: 0, fields_filled: 0, signals_sent: 0 };
+    // Research first: a website without the signals update still takes it.
     for chunk in pending.chunks(RESEARCH_PER_SYNC) {
         let items: Vec<Value> = chunk.iter().map(|found| found.payload.clone()).collect();
         let response = api::post(&config.session.base_url, &config.token, "/api/leads/research", &serde_json::json!({ "items": items }))
             .await
-            .map_err(|error| {
-                format!(
-                    "Couldn't sync the research. {error}\nIf it says 404 or 500, the website needs the latest update: deploy it and run `php artisan migrate`. Nothing was lost; sync again once it is fixed."
-                )
-            })?;
+            .map_err(|error| sync_failed("research", error))?;
         db::clear_lead_research(&store::database(&app)?, chunk)?;
         summary.sent += chunk.len();
         for result in response["updated"].as_array().into_iter().flatten() {
@@ -915,6 +940,16 @@ async fn sync_lead_research(app: AppHandle) -> Result<SyncSummary, String> {
                 summary.fields_filled += count;
             }
         }
+    }
+    for chunk in pending_signals.chunks(RESEARCH_PER_SYNC) {
+        let items: Vec<Value> = chunk.iter().map(|found| found.payload.clone()).collect();
+        let sent = api::post(&config.session.base_url, &config.token, "/api/leads/signals", &serde_json::json!({ "items": items })).await;
+        if let Err(error) = sent {
+            let error = sync_failed("signals", error);
+            return Err(if summary.sent > 0 { format!("The research was sent ({} leads), but not the signals.\n{error}", summary.sent) } else { error });
+        }
+        db::clear_lead_signals(&store::database(&app)?, chunk)?;
+        summary.signals_sent += chunk.len();
     }
     Ok(summary)
 }
@@ -992,9 +1027,67 @@ struct ResearchRequest {
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum ResearchOutcome {
     #[serde(rename_all = "camelCase")]
-    Done { checked: usize, updated: usize, fields_filled: usize, failed: usize, cancelled: bool },
+    Done {
+        checked: usize,
+        updated: usize,
+        fields_filled: usize,
+        failed: usize,
+        cancelled: bool,
+        /// Tools the agent was refused while it still answered.
+        denied: Vec<String>,
+        /// The leads whose answers may be incomplete because of that.
+        retry: Vec<research::Target>,
+    },
     /// The agent was refused tools (web search, page fetch) and found nothing.
     PermissionNeeded { provider: String, tools: Vec<String> },
+}
+
+/// Tools refused during a run, and the leads of the batches they were refused
+/// in. A headless agent that is refused a tool often answers anyway with what
+/// it could find, so its answer is kept but the user is told and can allow
+/// the tools and check those leads again.
+#[derive(Default)]
+struct Refusals {
+    tools: Vec<String>,
+    retry: Vec<research::Target>,
+}
+
+impl Refusals {
+    fn note<'a>(&mut self, denied: &[String], items: impl Iterator<Item = &'a Value>) {
+        if denied.is_empty() {
+            return;
+        }
+        for tool in denied {
+            if !self.tools.contains(tool) {
+                self.tools.push(tool.clone());
+            }
+        }
+        for item in items {
+            let (Some(kind), Some(id)) = (item["type"].as_str(), item["id"].as_i64()) else { continue };
+            let target = research::Target { kind: kind.to_string(), id };
+            if !self.retry.contains(&target) {
+                self.retry.push(target);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn refused_tools_and_their_leads_are_noted_once() {
+        let mut refusals = Refusals::default();
+        let batch = [serde_json::json!({ "type": "lead", "id": 1 }), serde_json::json!({ "type": "prospect", "id": 2 })];
+        refusals.note(&[], batch.iter());
+        assert!(refusals.tools.is_empty() && refusals.retry.is_empty(), "a batch without refusals is not noted");
+
+        refusals.note(&["WebFetch".into()], batch.iter());
+        refusals.note(&["WebFetch".into(), "web_fetch".into()], batch[..1].iter());
+        assert_eq!(refusals.tools, ["WebFetch", "web_fetch"]);
+        assert_eq!(refusals.retry, [research::Target { kind: "lead".into(), id: 1 }, research::Target { kind: "prospect".into(), id: 2 }]);
+    }
 }
 
 /// Researches every queue item that has gaps, a few at a time, and saves
@@ -1028,6 +1121,7 @@ async fn research_leads(app: AppHandle, request: ResearchRequest) -> Result<Rese
 
     let batches: Vec<&[research::Work]> = work.chunks(research::BATCH_SIZE).collect();
     let (mut updated, mut fields_filled, mut failed, mut checked, mut cancelled) = (0, 0, 0, 0, false);
+    let mut refusals = Refusals::default();
 
     for (number, batch) in batches.iter().enumerate() {
         if CANCEL_PLAN.load(Ordering::Relaxed) {
@@ -1052,11 +1146,13 @@ async fn research_leads(app: AppHandle, request: ResearchRequest) -> Result<Rese
             }
         };
 
-        let findings = match research::parse_findings(&run.text) {
+        let parsed = research::parse_findings(&run.text);
+        if parsed.is_err() && !run.denied.is_empty() && checked == 0 {
+            return Ok(ResearchOutcome::PermissionNeeded { provider: request.provider, tools: run.denied });
+        }
+        refusals.note(&run.denied, batch.iter().map(|(item, _)| item));
+        let findings = match parsed {
             Ok(findings) => findings,
-            Err(_) if !run.denied.is_empty() && checked == 0 => {
-                return Ok(ResearchOutcome::PermissionNeeded { provider: request.provider, tools: run.denied });
-            }
             Err(error) => {
                 report(&app, "log", format!("Batch {}: {error}", number + 1));
                 failed += batch.len();
@@ -1097,7 +1193,235 @@ async fn research_leads(app: AppHandle, request: ResearchRequest) -> Result<Rese
         report(&app, "stage", format!("Batch {} done: {updated} leads updated so far", number + 1));
     }
 
-    Ok(ResearchOutcome::Done { checked, updated, fields_filled, failed, cancelled })
+    Ok(ResearchOutcome::Done { checked, updated, fields_filled, failed, cancelled, denied: refusals.tools, retry: refusals.retry })
+}
+
+/* Signals: what a lead posts, hires for or looks for, on the sites picked in Settings */
+
+const SIGNAL_SITES_SETTING: &str = "signal_sites";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SignalSites {
+    sites: Vec<signals::Site>,
+    is_default: bool,
+}
+
+fn signal_sites(app: &AppHandle) -> Result<Vec<signals::Site>, String> {
+    let saved = db::get_setting(&store::database(app)?, SIGNAL_SITES_SETTING)?;
+    Ok(saved.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_else(signals::default_sites))
+}
+
+#[tauri::command]
+fn get_signal_sites(app: AppHandle) -> Result<SignalSites, String> {
+    let sites = signal_sites(&app)?;
+    Ok(SignalSites { is_default: sites == signals::default_sites(), sites })
+}
+
+#[tauri::command]
+fn save_signal_sites(app: AppHandle, sites: Vec<signals::Site>) -> Result<SignalSites, String> {
+    let sites = signals::clean_sites(sites)?;
+    let raw = serde_json::to_string(&sites).map_err(|error| error.to_string())?;
+    db::set_setting(&store::database(&app)?, SIGNAL_SITES_SETTING, Some(&raw))?;
+    get_signal_sites(app)
+}
+
+#[tauri::command]
+fn reset_signal_sites(app: AppHandle) -> Result<SignalSites, String> {
+    db::set_setting(&store::database(&app)?, SIGNAL_SITES_SETTING, None)?;
+    get_signal_sites(app)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SignalPlan {
+    total: usize,
+    needing: usize,
+    /// Leads that are skipped because they were checked before.
+    already_checked: usize,
+    /// The names of the sites the agent searches.
+    sites: Vec<String>,
+}
+
+/// How many queue items would be checked for signals, and on which sites.
+#[tauri::command]
+async fn signals_plan(app: AppHandle, include_checked: bool, only: Option<Vec<research::Target>>) -> Result<SignalPlan, String> {
+    let items = queue_items(&app, &signed_in(&app)?).await?;
+    let total = items.len();
+    let only = only.unwrap_or_default();
+    let all = signals::pick_work(items.clone(), &only, true, None).len();
+    let needing = signals::pick_work(items, &only, include_checked, None).len();
+    let sites = signal_sites(&app)?.into_iter().map(|site| site.name).collect();
+    Ok(SignalPlan { total, needing, already_checked: all - needing, sites })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignalRequest {
+    provider: String,
+    /// The most leads to check in this run; none means all.
+    #[serde(default)]
+    limit: Option<usize>,
+    /// Check leads that were checked before too.
+    #[serde(default)]
+    include_checked: bool,
+    /// Check only these items.
+    #[serde(default)]
+    only: Vec<research::Target>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum SignalOutcome {
+    #[serde(rename_all = "camelCase")]
+    Done {
+        checked: usize,
+        with_signals: usize,
+        signals: usize,
+        related: usize,
+        failed: usize,
+        cancelled: bool,
+        /// Tools the agent was refused while it still answered.
+        denied: Vec<String>,
+        /// The leads whose signals may be incomplete because of that.
+        retry: Vec<research::Target>,
+    },
+    /// The agent was refused tools (web search, page fetch) and found nothing.
+    PermissionNeeded { provider: String, tools: Vec<String> },
+}
+
+/// Every offer on the main site, with the ICPs it is for.
+async fn site_offers(config: &Config) -> Result<Vec<Value>, String> {
+    let mut offers = Vec::new();
+    for page in 1..=MAX_OFFER_PAGES {
+        let query = [("page", page.to_string()), ("per_page", "50".to_string()), ("sort", "drafted".to_string())];
+        let result = api::get_query(&config.session.base_url, &config.token, "/api/offers", &query).await?;
+        offers.extend(result["offers"].as_array().cloned().unwrap_or_default());
+        if result["meta"]["last_page"].as_u64().unwrap_or(1) <= page as u64 {
+            break;
+        }
+    }
+    Ok(offers)
+}
+
+/// Checks queue items for signals on the sites picked in Settings, a few at
+/// a time, and keeps what the agent finds in the app until it is synced.
+/// Progress is emitted as `plan-progress`.
+#[tauri::command]
+async fn find_signals(app: AppHandle, request: SignalRequest) -> Result<SignalOutcome, String> {
+    CANCEL_PLAN.store(false, Ordering::Relaxed);
+    let config = signed_in(&app)?;
+    let base_url = &config.session.base_url;
+    let agent = cli::provider_name(&request.provider);
+
+    let sites = signal_sites(&app)?;
+    if sites.is_empty() {
+        return Err("Add at least one website in Settings > Signals first.".into());
+    }
+
+    report(&app, "stage", "Loading the queue, offers and ICPs");
+    let items = queue_items(&app, &config).await?;
+    let work = signals::pick_work(items, &request.only, request.include_checked, request.limit.filter(|limit| *limit > 0));
+    if work.is_empty() {
+        return Err("Nothing to check: every lead was checked for signals before.".into());
+    }
+    let offers = site_offers(&config).await?;
+    let icps = api::get(base_url, &config.token, "/api/app/icps").await?["icps"].as_array().cloned().unwrap_or_default();
+    let (offer_names, icp_names) = (signals::names(&offers), signals::names(&icps));
+    let (offers, icps) = (signals::brief_offers(&offers), offers::brief_icps(&icps));
+    report(
+        &app,
+        "stage",
+        format!(
+            "Checking {} {} on {} {} against {} offers and {} ICPs",
+            work.len(),
+            if work.len() == 1 { "lead" } else { "leads" },
+            sites.len(),
+            if sites.len() == 1 { "site" } else { "sites" },
+            offer_names.len(),
+            icp_names.len()
+        ),
+    );
+
+    let allowed_tools = signals::run_tools(&request.provider, db::allowed_tools(&store::database(&app)?, &request.provider)?);
+    if !allowed_tools.is_empty() {
+        report(&app, "stage", format!("{agent} may use: {}", allowed_tools.join(", ")));
+    }
+
+    let batches: Vec<&[Value]> = work.chunks(signals::BATCH_SIZE).collect();
+    let (mut checked, mut with_signals, mut found, mut related, mut failed, mut cancelled) = (0, 0, 0, 0, 0, false);
+    let mut refusals = Refusals::default();
+
+    for (number, batch) in batches.iter().enumerate() {
+        if CANCEL_PLAN.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        report(&app, "stage", format!("Batch {} of {}: checking {} leads with {agent}", number + 1, batches.len(), batch.len()));
+
+        let briefs: Vec<Value> = batch.iter().map(signals::brief).collect();
+        let prompt = signals::build_prompt(&sites, &offers, &icps, &briefs);
+        let run = match run_agent(&app, &request.provider, prompt, allowed_tools.clone()).await {
+            Ok(run) => run,
+            Err(_) if CANCEL_PLAN.load(Ordering::Relaxed) => {
+                cancelled = true;
+                break;
+            }
+            Err(error) if checked == 0 => return Err(error),
+            Err(error) => {
+                report(&app, "log", format!("Batch {} failed: {error}", number + 1));
+                failed += batch.len();
+                continue;
+            }
+        };
+
+        let parsed = signals::parse_findings(&run.text);
+        if parsed.is_err() && !run.denied.is_empty() && checked == 0 {
+            return Ok(SignalOutcome::PermissionNeeded { provider: request.provider, tools: run.denied });
+        }
+        refusals.note(&run.denied, batch.iter());
+        let findings = match parsed {
+            Ok(findings) => findings,
+            Err(error) => {
+                report(&app, "log", format!("Batch {}: {error}", number + 1));
+                failed += batch.len();
+                continue;
+            }
+        };
+
+        // Only answers for leads in this batch are kept; the agent can invent others.
+        let body: Vec<Value> = findings
+            .iter()
+            .filter(|finding| batch.iter().any(|item| item["id"].as_i64() == Some(finding.id) && item["type"] == finding.kind.as_str()))
+            .map(|finding| signals::payload(finding, &sites, &offer_names, &icp_names))
+            .collect();
+        if body.is_empty() {
+            failed += batch.len();
+            continue;
+        }
+
+        // Signals are kept in the app until the Queue's Sync button sends them.
+        {
+            let conn = store::database(&app)?;
+            let at = now_ms();
+            for item in &body {
+                db::save_lead_signals(&conn, item["type"].as_str().unwrap_or_default(), item["id"].as_i64().unwrap_or_default(), item, at)?;
+            }
+        }
+        checked += body.len();
+        failed += batch.len() - body.len();
+        for item in &body {
+            let (count, relating) = signals::counts(item);
+            if count > 0 {
+                with_signals += 1;
+            }
+            found += count;
+            related += relating;
+        }
+        report(&app, "stage", format!("Batch {} done: {found} signals found so far", number + 1));
+    }
+
+    Ok(SignalOutcome::Done { checked, with_signals, signals: found, related, failed, cancelled, denied: refusals.tools, retry: refusals.retry })
 }
 
 /* Offers drafted by the AI agent */
@@ -1115,16 +1439,7 @@ const MAX_OFFER_PAGES: u32 = 5;
 
 /// The names of the offers already on the main site.
 async fn site_offer_names(config: &Config) -> Result<Vec<String>, String> {
-    let mut names = Vec::new();
-    for page in 1..=MAX_OFFER_PAGES {
-        let query = [("page", page.to_string()), ("per_page", "50".to_string()), ("sort", "drafted".to_string())];
-        let result = api::get_query(&config.session.base_url, &config.token, "/api/offers", &query).await?;
-        names.extend(result["offers"].as_array().into_iter().flatten().filter_map(|offer| text(&offer["name"])));
-        if result["meta"]["last_page"].as_u64().unwrap_or(1) <= page as u64 {
-            break;
-        }
-    }
-    Ok(names)
+    Ok(site_offers(config).await?.iter().filter_map(|offer| text(&offer["name"])).collect())
 }
 
 /// The `id`s of the items in `list`.
@@ -2100,6 +2415,11 @@ pub fn run() {
             sync_lead_research,
             send_to_email_tool,
             research_leads,
+            get_signal_sites,
+            save_signal_sites,
+            reset_signal_sites,
+            signals_plan,
+            find_signals,
             list_offer_skills,
             create_offer_skill,
             update_offer_skill,
