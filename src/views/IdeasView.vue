@@ -91,9 +91,10 @@ async function addIdea() {
   }
 }
 
-async function onGenerated(created: Idea[], requested: number) {
+async function onGenerated(created: Idea[], requested: number, coverProblem: string) {
   planning.value = false;
   await showNewestDrafts();
+  error.value = coverProblem;
   notice.value =
     created.length === requested
       ? `Added ${created.length} ideas to your drafts.`

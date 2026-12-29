@@ -3,10 +3,11 @@ import { ref } from "vue";
 import type { ComposerChannel } from "../api";
 import type { IdeaImages } from "../ideaImages";
 import ChannelAvatar from "./ChannelAvatar.vue";
+import TemplateButtons from "./design/TemplateButtons.vue";
 import Icon from "./Icon.vue";
 
 /** Per picked channel: whether its post has an image, and an own image instead of the cover. */
-const props = defineProps<{ images: IdeaImages; channels: ComposerChannel[] }>();
+const props = defineProps<{ images: IdeaImages; channels: ComposerChannel[]; post: { title: string; text: string } }>();
 /** The channels whose post goes out as text only. */
 const off = defineModel<string[]>("off", { required: true });
 
@@ -64,8 +65,9 @@ function describe(channelId: string) {
         </div>
         <div class="chi-actions">
           <template v-if="!off.includes(channel.id)">
+            <TemplateButtons :images="images" :post="post" :channel-id="channel.id" link />
             <button type="button" class="wp-link" :disabled="images.busy !== ''" @click="pick(channel.id)">
-              {{ images.own[channel.id] ? "Replace" : "Use a different image" }}
+              {{ images.own[channel.id] ? "Replace" : "Upload" }}
             </button>
             <button v-if="images.own[channel.id]" type="button" class="wp-link" :disabled="images.busy !== ''" @click="images.removeOwn(channel.id)">
               Use cover

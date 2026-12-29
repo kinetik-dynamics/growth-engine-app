@@ -438,8 +438,8 @@ function openConnections() {
           </SectionCard>
 
           <SectionCard icon="image" title="Cover image" hint="Goes out with the post. Turn it off, or use a different image, per channel.">
-            <CoverImageEditor ref="coverEditor" v-model:prompt="details.imagePrompt" :images="images" :before-generate="savePrompt" />
-            <ChannelImages v-model:off="imageOff" :images="images" :channels="selectedChannels" style="margin-top: 16px" />
+            <CoverImageEditor ref="coverEditor" v-model:prompt="details.imagePrompt" :images="images" :post="{ title: details.title, text }" :before-generate="savePrompt" />
+            <ChannelImages v-model:off="imageOff" :images="images" :post="{ title: details.title, text }" :channels="selectedChannels" style="margin-top: 16px" />
           </SectionCard>
 
           <SectionCard icon="calendarClock" title="Schedule" hint="When each channel's post goes out. Used when you press Send to published.">

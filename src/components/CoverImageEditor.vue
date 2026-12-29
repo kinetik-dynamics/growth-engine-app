@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import type { IdeaImages } from "../ideaImages";
+import TemplateButtons from "./design/TemplateButtons.vue";
 import Icon from "./Icon.vue";
 
 /** The cover image's preview, its upload/generate/remove buttons and its prompt. */
 const props = defineProps<{
   images: IdeaImages;
+  /** What a template's texts are written from. */
+  post: { title: string; text: string };
   /** Shows the prompt as plain text instead of a field. */
   readonlyPrompt?: boolean;
   /** Runs before an image is generated, to save the prompt. */
@@ -57,10 +60,11 @@ async function copyPrompt() {
       <span v-if="images.busy" class="spinner"></span>
       <Icon v-else name="image" :size="28" />
       <b>{{ images.busy === "generating" ? "Drawing the image…" : images.busy === "uploading" ? "Uploading…" : "No cover image yet" }}</b>
-      <span>Upload one, or generate it from the prompt below.</span>
+      <span>Use a template, upload one, or generate it from the prompt below.</span>
     </button>
 
     <div class="ci-actions">
+      <TemplateButtons :images="images" :post="post" />
       <button type="button" class="wp-btn" :disabled="images.busy !== ''" @click="pick">
         <Icon name="upload" :size="14" /> {{ images.cover ? "Replace image" : "Upload image" }}
       </button>

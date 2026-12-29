@@ -5,6 +5,7 @@ import { api, errorMessage, type Session } from "./api";
 import LoginView from "./views/LoginView.vue";
 import OffersView from "./views/OffersView.vue";
 import IdeasView from "./views/IdeasView.vue";
+import TemplatesView from "./views/TemplatesView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import OverviewView from "./views/OverviewView.vue";
 import IcpsView from "./views/IcpsView.vue";
@@ -19,7 +20,7 @@ import { checkForUpdate, updateAvailable, updateChecking, updateInstalling } fro
 import { startOverviewTimer, stopOverviewTimer } from "./overviewStore";
 import { settingsUnsaved } from "./settingsNav";
 
-type Page = "overview" | "offers" | "icps" | "proof" | "queue" | "pipeline" | "sites" | "ideas" | "publish" | "settings";
+type Page = "overview" | "offers" | "icps" | "proof" | "queue" | "pipeline" | "sites" | "ideas" | "templates" | "publish" | "settings";
 
 const PAGE_ICONS: Record<Page, IconName> = {
   overview: "layoutDashboard",
@@ -30,6 +31,7 @@ const PAGE_ICONS: Record<Page, IconName> = {
   pipeline: "layers",
   sites: "globe",
   ideas: "lightbulb",
+  templates: "image",
   publish: "calendar",
   settings: "settings",
 };
@@ -41,7 +43,7 @@ const NAV: { title: string | null; items: { id: Page; label: string }[] }[] = [
   { title: null, items: [{ id: "overview", label: "Overview" }] },
   { title: "Brain", items: [{ id: "offers", label: "Offers" }, { id: "icps", label: "ICPs" }, { id: "proof", label: "Proof" }] },
   { title: "Leads", items: [{ id: "queue", label: "Queue" }, { id: "pipeline", label: "Pipeline" }, { id: "sites", label: "Sites" }] },
-  { title: "Content", items: [{ id: "ideas", label: "Ideas" }, { id: "publish", label: "Publish" }] },
+  { title: "Content", items: [{ id: "ideas", label: "Ideas" }, { id: "templates", label: "Templates" }, { id: "publish", label: "Publish" }] },
   { title: null, items: [{ id: "settings", label: "Settings" }] },
 ];
 
@@ -150,6 +152,7 @@ async function signOut() {
       <SitesView v-else-if="page === 'sites'" @open-settings="page = 'settings'" />
       <PipelineView v-else-if="page === 'pipeline'" :session="session" />
       <IdeasView v-else-if="page === 'ideas'" :session="session" @open-settings="page = 'settings'" />
+      <TemplatesView v-else-if="page === 'templates'" />
       <PublishView v-else-if="page === 'publish'" :session="session" />
       <SettingsView v-else :session="session" />
     </main>

@@ -8,6 +8,7 @@ import Icon from "../components/Icon.vue";
 import ChannelAvatar from "../components/ChannelAvatar.vue";
 import SectionCard from "../components/SectionCard.vue";
 import ChannelPicker from "../components/ChannelPicker.vue";
+import TemplateDialog from "../components/design/TemplateDialog.vue";
 import PostEditModal, { type PostEdit } from "../components/PostEditModal.vue";
 
 const props = defineProps<{ ideas: Idea[]; session: Session }>();
@@ -29,6 +30,7 @@ const rowImageOff = reactive<Record<string, string[]>>({});
 /** Idea id → its cover image, for the row's thumbnail. */
 const covers = reactive<Record<string, string | null>>({});
 const patterns = ref<string[]>([]);
+const makingCovers = ref(false);
 const loading = ref(true);
 const busy = ref<"" | "saving" | "sending">("");
 const errors = ref<string[]>([]);
@@ -315,6 +317,9 @@ function openConnections() {
           </SectionCard>
 
           <SectionCard icon="penLine" :title="`Ideas (${items.length})`" hint="Each idea goes out with its own text and image. Open one to edit it.">
+            <template #action>
+              <button class="wp-btn" :disabled="!items.length || busy !== ''" @click="makingCovers = true"><Icon name="image" :size="14" /> Make covers from a template</button>
+            </template>
             <div v-if="!items.length" class="cp-empty">
               <p class="cp-empty-title">No ideas left to publish</p>
               <button class="wp-link" @click="emit('close', false)">Back to Ideas</button>
@@ -374,6 +379,12 @@ function openConnections() {
       </main>
     </div>
 
+    <TemplateDialog
+      v-if="makingCovers"
+      :posts="items.map(({ idea, text }) => ({ id: idea.id, title: idea.title, text, hasCover: !!idea.imageFile }))"
+      @close="makingCovers = false"
+      @saved="onIdeaSaved"
+    />
     <PostEditModal
       v-if="editingItem"
       :key="editingItem.idea.id"

@@ -2,6 +2,7 @@ mod analytics;
 mod api;
 mod cli;
 mod db;
+mod covers;
 mod image;
 mod offers;
 mod research;
@@ -386,9 +387,10 @@ async fn test_image_api(app: AppHandle) -> Result<String, String> {
 /* Cover images of ideas */
 
 /// Points the idea at a new image file and removes the one it replaced.
-fn attach_image(app: &AppHandle, id: &str, picture: Option<&image::Picture>) -> Result<Idea, String> {
+/// `design` is what the image was drawn from, if it came from a template.
+fn attach_image(app: &AppHandle, id: &str, picture: Option<&image::Picture>, design: Option<&Value>) -> Result<Idea, String> {
     let file = picture.map(|picture| store::save_image(app, id, picture, now_ms())).transpose()?;
-    let (idea, previous) = db::set_idea_image(&store::database(app)?, id, file.as_deref())?;
+    let (idea, previous) = db::set_idea_image(&store::database(app)?, id, file.as_deref(), design)?;
     if let Some(previous) = previous.filter(|previous| Some(previous) != file.as_ref()) {
         store::delete_image(app, &previous);
     }
@@ -408,12 +410,12 @@ fn idea_image(app: AppHandle, id: String) -> Result<Option<String>, String> {
 #[tauri::command]
 fn set_idea_image(app: AppHandle, id: String, data_url: String) -> Result<Idea, String> {
     let picture = image::from_data_url(&data_url)?;
-    attach_image(&app, &id, Some(&picture))
+    attach_image(&app, &id, Some(&picture), None)
 }
 
 #[tauri::command]
 fn remove_idea_image(app: AppHandle, id: String) -> Result<Idea, String> {
-    attach_image(&app, &id, None)
+    attach_image(&app, &id, None, None)
 }
 
 /// A channel's own image as a data URL, if it has one.
@@ -426,9 +428,15 @@ fn channel_image(app: AppHandle, id: String, channel_id: String) -> Result<Optio
 }
 
 /// Points one channel at its own image file and removes the one it replaced.
-fn attach_channel_image(app: &AppHandle, id: &str, channel_id: &str, picture: Option<&image::Picture>) -> Result<Idea, String> {
+fn attach_channel_image(
+    app: &AppHandle,
+    id: &str,
+    channel_id: &str,
+    picture: Option<&image::Picture>,
+    design: Option<&Value>,
+) -> Result<Idea, String> {
     let file = picture.map(|picture| store::save_image(app, id, picture, now_ms())).transpose()?;
-    let (idea, previous) = db::set_channel_image(&store::database(app)?, id, channel_id, file.as_deref())?;
+    let (idea, previous) = db::set_channel_image(&store::database(app)?, id, channel_id, file.as_deref(), design)?;
     if let Some(previous) = previous.filter(|previous| Some(previous) != file.as_ref()) {
         store::delete_image(app, &previous);
     }
@@ -439,12 +447,111 @@ fn attach_channel_image(app: &AppHandle, id: &str, channel_id: &str, picture: Op
 #[tauri::command]
 fn set_channel_image(app: AppHandle, id: String, channel_id: String, data_url: String) -> Result<Idea, String> {
     let picture = image::from_data_url(&data_url)?;
-    attach_channel_image(&app, &id, &channel_id, Some(&picture))
+    attach_channel_image(&app, &id, &channel_id, Some(&picture), None)
 }
 
 #[tauri::command]
 fn remove_channel_image(app: AppHandle, id: String, channel_id: String) -> Result<Idea, String> {
-    attach_channel_image(&app, &id, &channel_id, None)
+    attach_channel_image(&app, &id, &channel_id, None, None)
+}
+
+/// Saves an image drawn from a template, as the cover or as one channel's
+/// own image, with its design so it can be edited again.
+#[tauri::command]
+fn set_designed_image(app: AppHandle, id: String, channel_id: Option<String>, data_url: String, design: Value) -> Result<Idea, String> {
+    let picture = image::from_data_url(&data_url)?;
+    match channel_id {
+        Some(channel_id) => attach_channel_image(&app, &id, &channel_id, Some(&picture), Some(&design)),
+        None => attach_image(&app, &id, Some(&picture), Some(&design)),
+    }
+}
+
+/* Cover templates */
+
+#[derive(serde::Deserialize)]
+struct StarterTemplate {
+    name: String,
+    design: Value,
+}
+
+/// Adds the starter templates on the first visit and returns all templates.
+#[tauri::command]
+fn seed_cover_templates(app: AppHandle, starters: Vec<StarterTemplate>) -> Result<Vec<db::CoverTemplate>, String> {
+    let mut conn = store::database(&app)?;
+    let starters: Vec<(String, Value)> = starters.into_iter().map(|starter| (starter.name, starter.design)).collect();
+    db::seed_cover_templates(&mut conn, &starters, now_ms())?;
+    db::list_cover_templates(&conn)
+}
+
+/// Creates a template, or updates the one with `id`.
+#[tauri::command]
+fn save_cover_template(app: AppHandle, id: Option<String>, name: String, design: Value) -> Result<Vec<db::CoverTemplate>, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the template a name.".into());
+    }
+    if !design.is_object() {
+        return Err("The template's design couldn't be read.".into());
+    }
+    let now = now_ms();
+    let conn = store::database(&app)?;
+    db::save_cover_template(&conn, &id.unwrap_or_else(|| format!("template-{now}")), name, &design, now)?;
+    db::list_cover_templates(&conn)
+}
+
+#[tauri::command]
+fn delete_cover_template(app: AppHandle, id: String) -> Result<Vec<db::CoverTemplate>, String> {
+    let conn = store::database(&app)?;
+    db::delete_cover_template(&conn, &id)?;
+    db::list_cover_templates(&conn)
+}
+
+#[tauri::command]
+fn set_default_cover_template(app: AppHandle, id: String) -> Result<Vec<db::CoverTemplate>, String> {
+    let conn = store::database(&app)?;
+    db::set_default_cover_template(&conn, &id)?;
+    db::list_cover_templates(&conn)
+}
+
+/// The backgrounds the user added, next to the ones that ship with the app.
+#[tauri::command]
+fn list_template_backgrounds(app: AppHandle) -> Result<Vec<String>, String> {
+    store::list_template_backgrounds(&app)
+}
+
+#[tauri::command]
+fn template_asset(app: AppHandle, file: String) -> Result<Option<String>, String> {
+    store::read_template_asset(&app, &file)
+}
+
+#[tauri::command]
+fn add_template_asset(app: AppHandle, background: bool, data_url: String) -> Result<String, String> {
+    store::save_template_asset(&app, background, &image::from_data_url(&data_url)?, now_ms())
+}
+
+#[tauri::command]
+fn delete_template_asset(app: AppHandle, file: String) -> Result<(), String> {
+    if db::template_asset_in_use(&store::database(&app)?, &file)? {
+        return Err("A template or a cover still uses this background. Change it there first.".into());
+    }
+    store::delete_template_asset(&app, &file)
+}
+
+/// Asks the AI agent for the words of a cover template, for a few posts at
+/// once. `cancel_plan` stops it.
+#[tauri::command]
+async fn write_cover_texts(
+    app: AppHandle,
+    provider: String,
+    fields: Vec<covers::Field>,
+    posts: Vec<covers::Post>,
+) -> Result<Vec<covers::Written>, String> {
+    if fields.is_empty() || posts.is_empty() || posts.len() > covers::MAX_POSTS {
+        return Err(format!("Ask for texts for 1 to {} posts.", covers::MAX_POSTS));
+    }
+    CANCEL_PLAN.store(false, Ordering::Relaxed);
+    let run = run_agent(&app, &provider, covers::build_prompt(&fields, &posts), Vec::new()).await?;
+    covers::parse(&run.text, &fields, &posts)
 }
 
 /// Draws the idea's cover image from `prompt` (its saved brief when blank).
@@ -458,7 +565,7 @@ async fn generate_idea_image(app: AppHandle, id: String, prompt: Option<String>)
         .filter(|prompt| !prompt.trim().is_empty())
         .ok_or("Write a cover image brief first.")?;
     let picture = image::generate(&api, &prompt).await?;
-    attach_image(&app, &id, Some(&picture))
+    attach_image(&app, &id, Some(&picture), None)
 }
 
 #[tauri::command]
@@ -1730,7 +1837,7 @@ async fn draw_cover_images(app: &AppHandle, api: &image::ImageApi, ideas: Vec<Id
         done += 1;
         report(app, "stage", format!("Drawing cover image {done} of {total}: \"{}\"", idea.title));
         let result = match image::generate(api, &prompt).await {
-            Ok(picture) => attach_image(app, &idea.id, Some(&picture)),
+            Ok(picture) => attach_image(app, &idea.id, Some(&picture), None),
             Err(error) => Err(error),
         };
         match result {
@@ -2495,6 +2602,16 @@ pub fn run() {
             channel_image,
             set_channel_image,
             remove_channel_image,
+            set_designed_image,
+            seed_cover_templates,
+            save_cover_template,
+            delete_cover_template,
+            set_default_cover_template,
+            list_template_backgrounds,
+            template_asset,
+            add_template_asset,
+            delete_template_asset,
+            write_cover_texts,
             list_ideas,
             add_idea,
             delete_idea,

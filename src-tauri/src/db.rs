@@ -4,6 +4,7 @@
 
 use rusqlite::{params, Connection, Row};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -74,6 +75,13 @@ pub struct Idea {
     /// instead of the cover.
     #[serde(default)]
     pub channel_images: BTreeMap<String, String>,
+    /// The template design the cover was drawn from, so it can be edited
+    /// again. `None` when the cover was uploaded or generated.
+    #[serde(default)]
+    pub cover_design: Option<Value>,
+    /// Channel id → design, for channel images drawn from a template.
+    #[serde(default)]
+    pub channel_designs: BTreeMap<String, Value>,
     /// The idea skill the plan wrote this idea with.
     #[serde(default)]
     pub skill_name: Option<String>,
@@ -169,6 +177,8 @@ impl Idea {
             published_at: None,
             image_file: None,
             channel_images: BTreeMap::new(),
+            cover_design: None,
+            channel_designs: BTreeMap::new(),
             skill_name: None,
         }
     }
@@ -378,12 +388,21 @@ CREATE TABLE IF NOT EXISTS post_analytics (
     last_updated        INTEGER NOT NULL,
     error               TEXT
 );
+CREATE TABLE IF NOT EXISTS cover_templates (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    design     TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 ";
 
 const IDEA_COLUMNS: &str = "id, title, short_notes, pain_addressed, target_keyword, pattern, tag, source, \
     channel_id, channel_name, scheduled_date, scheduled_time, offer_id, offer_name, suggested_draft, \
     image_prompt, status, provider, created_at, sent_at, remote_id, publish_channels, published_at, \
-    channel_platform, topic_title, topic_description, image_file, skill_name, channel_images";
+    channel_platform, topic_title, topic_description, image_file, skill_name, channel_images, \
+    cover_design, channel_designs";
 
 /// Columns added after the first release; `migrate` adds any that are missing.
 /// Site columns added after the table first shipped.
@@ -398,7 +417,7 @@ const ADDED_SITE_COLUMNS: [(&str, &str); 8] = [
     ("skill_id", "TEXT"),
 ];
 
-const ADDED_IDEA_COLUMNS: [(&str, &str); 10] = [
+const ADDED_IDEA_COLUMNS: [(&str, &str); 12] = [
     ("sent_at", "INTEGER"),
     ("remote_id", "INTEGER"),
     ("publish_channels", "TEXT NOT NULL DEFAULT '[]'"),
@@ -409,6 +428,8 @@ const ADDED_IDEA_COLUMNS: [(&str, &str); 10] = [
     ("image_file", "TEXT"),
     ("skill_name", "TEXT"),
     ("channel_images", "TEXT NOT NULL DEFAULT '{}'"),
+    ("cover_design", "TEXT"),
+    ("channel_designs", "TEXT NOT NULL DEFAULT '{}'"),
 ];
 
 /// Ideas planned before `channel_platform` existed still carry the
@@ -424,8 +445,8 @@ fn channels_json(channels: &[ChannelSchedule]) -> String {
     serde_json::to_string(channels).unwrap_or_else(|_| "[]".into())
 }
 
-fn images_json(images: &BTreeMap<String, String>) -> String {
-    serde_json::to_string(images).unwrap_or_else(|_| "{}".into())
+fn map_json<T: Serialize>(map: &BTreeMap<String, T>) -> String {
+    serde_json::to_string(map).unwrap_or_else(|_| "{}".into())
 }
 
 fn describe(error: rusqlite::Error) -> String {
@@ -497,6 +518,8 @@ fn idea_from_row(row: &Row) -> rusqlite::Result<Idea> {
         image_file: row.get(26)?,
         skill_name: row.get(27)?,
         channel_images: serde_json::from_str(&row.get::<_, String>(28)?).unwrap_or_default(),
+        cover_design: row.get::<_, Option<String>>(29)?.and_then(|design| serde_json::from_str(&design).ok()),
+        channel_designs: serde_json::from_str(&row.get::<_, String>(30)?).unwrap_or_default(),
     })
 }
 
@@ -569,7 +592,7 @@ pub fn insert_ideas(conn: &mut Connection, ideas: &[Idea]) -> Result<(), String>
         let mut statement = transaction
             .prepare(&format!(
                 "INSERT OR IGNORE INTO ideas ({IDEA_COLUMNS}) VALUES \
-                 (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)"
+                 (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)"
             ))
             .map_err(describe)?;
         for idea in ideas {
@@ -603,7 +626,9 @@ pub fn insert_ideas(conn: &mut Connection, ideas: &[Idea]) -> Result<(), String>
                     idea.topic_description,
                     idea.image_file,
                     idea.skill_name,
-                    images_json(&idea.channel_images),
+                    map_json(&idea.channel_images),
+                    idea.cover_design.as_ref().map(Value::to_string),
+                    map_json(&idea.channel_designs),
                 ])
                 .map_err(describe)?;
         }
@@ -735,26 +760,141 @@ pub fn revoke_permission(conn: &Connection, provider: &str, tool: &str) -> Resul
     .map_err(describe)
 }
 
-/// Points the idea at a new cover image file (or none) and returns the
-/// file it replaced, so the caller can delete it.
-pub fn set_idea_image(conn: &Connection, id: &str, file: Option<&str>) -> Result<(Idea, Option<String>), String> {
+/// Points the idea at a new cover image file (or none), with the design it
+/// was drawn from if any, and returns the file it replaced, so the caller
+/// can delete it.
+pub fn set_idea_image(conn: &Connection, id: &str, file: Option<&str>, design: Option<&Value>) -> Result<(Idea, Option<String>), String> {
     let previous = get_idea(conn, id)?.image_file;
-    conn.execute("UPDATE ideas SET image_file = ?2 WHERE id = ?1", params![id, file])
+    conn.execute("UPDATE ideas SET image_file = ?2, cover_design = ?3 WHERE id = ?1", params![id, file, design.map(Value::to_string)])
         .map_err(describe)?;
     Ok((get_idea(conn, id)?, previous))
 }
 
 /// Gives one channel its own image file (or none, so it uses the cover
 /// again) and returns the file it replaced, so the caller can delete it.
-pub fn set_channel_image(conn: &Connection, id: &str, channel_id: &str, file: Option<&str>) -> Result<(Idea, Option<String>), String> {
-    let mut images = get_idea(conn, id)?.channel_images;
+pub fn set_channel_image(
+    conn: &Connection,
+    id: &str,
+    channel_id: &str,
+    file: Option<&str>,
+    design: Option<&Value>,
+) -> Result<(Idea, Option<String>), String> {
+    let Idea { channel_images: mut images, channel_designs: mut designs, .. } = get_idea(conn, id)?;
+    match design {
+        Some(design) => designs.insert(channel_id.to_string(), design.clone()),
+        None => designs.remove(channel_id),
+    };
     let previous = match file {
         Some(file) => images.insert(channel_id.to_string(), file.to_string()),
         None => images.remove(channel_id),
     };
-    conn.execute("UPDATE ideas SET channel_images = ?2 WHERE id = ?1", params![id, images_json(&images)])
-        .map_err(describe)?;
+    conn.execute(
+        "UPDATE ideas SET channel_images = ?2, channel_designs = ?3 WHERE id = ?1",
+        params![id, map_json(&images), map_json(&designs)],
+    )
+    .map_err(describe)?;
     Ok((get_idea(conn, id)?, previous))
+}
+
+/* Cover templates */
+
+/// A layout covers are drawn from. The UI owns the shape of `design`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverTemplate {
+    pub id: String,
+    pub name: String,
+    pub design: Value,
+    pub is_default: bool,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+const TEMPLATES_SEEDED: &str = "cover_templates_seeded";
+
+/// Oldest first, so the starters stay where they are when more are added.
+pub fn list_cover_templates(conn: &Connection) -> Result<Vec<CoverTemplate>, String> {
+    let mut statement = conn
+        .prepare("SELECT id, name, design, is_default, created_at, updated_at FROM cover_templates ORDER BY created_at, rowid")
+        .map_err(describe)?;
+    let templates = statement
+        .query_map([], |row| {
+            Ok(CoverTemplate {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                design: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
+                is_default: row.get::<_, i64>(3)? != 0,
+                created_at: row.get::<_, i64>(4)? as u64,
+                updated_at: row.get::<_, i64>(5)? as u64,
+            })
+        })
+        .map_err(describe)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(describe)?;
+    // A design that can't be read would break every screen that draws it.
+    Ok(templates.into_iter().filter(|template| template.design.is_object()).collect())
+}
+
+/// Adds the starter templates the first time only, so deleted ones stay deleted.
+pub fn seed_cover_templates(conn: &mut Connection, starters: &[(String, Value)], now: u64) -> Result<(), String> {
+    if get_setting(conn, TEMPLATES_SEEDED)?.is_some() {
+        return Ok(());
+    }
+    let transaction = conn.transaction().map_err(describe)?;
+    for (index, (name, design)) in starters.iter().enumerate() {
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO cover_templates (id, name, design, is_default, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                params![format!("starter-{index}"), name, design.to_string(), index == 0, now as i64],
+            )
+            .map_err(describe)?;
+    }
+    set_setting(&transaction, TEMPLATES_SEEDED, Some("1"))?;
+    transaction.commit().map_err(describe)
+}
+
+/// Creates the template, or updates its name and design when the id exists.
+pub fn save_cover_template(conn: &Connection, id: &str, name: &str, design: &Value, now: u64) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO cover_templates (id, name, design, is_default, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, NOT EXISTS (SELECT 1 FROM cover_templates), ?4, ?4) \
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, design = excluded.design, updated_at = excluded.updated_at",
+        params![id, name, design.to_string(), now as i64],
+    )
+    .map(|_| ())
+    .map_err(describe)
+}
+
+pub fn set_default_cover_template(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE cover_templates SET is_default = (id = ?1) WHERE EXISTS (SELECT 1 FROM cover_templates WHERE id = ?1)",
+        [id],
+    )
+    .map(|_| ())
+    .map_err(describe)
+}
+
+/// Deletes the template; the oldest one left takes over as the default.
+pub fn delete_cover_template(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM cover_templates WHERE id = ?1", [id]).map_err(describe)?;
+    conn.execute(
+        "UPDATE cover_templates SET is_default = 1 WHERE NOT EXISTS (SELECT 1 FROM cover_templates WHERE is_default = 1) \
+         AND rowid = (SELECT rowid FROM cover_templates ORDER BY created_at, rowid LIMIT 1)",
+        [],
+    )
+    .map(|_| ())
+    .map_err(describe)
+}
+
+/// Whether a template or an idea's design still shows this picture.
+pub fn template_asset_in_use(conn: &Connection, file: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM cover_templates WHERE instr(design, ?1)) \
+         OR EXISTS (SELECT 1 FROM ideas WHERE instr(ifnull(cover_design, ''), ?1) OR instr(channel_designs, ?1))",
+        [file],
+        |row| row.get(0),
+    )
+    .map_err(describe)
 }
 
 /* Idea skills */
@@ -1985,26 +2125,54 @@ mod tests {
         let mut conn = memory_db();
         insert_ideas(&mut conn, &[planned("a", 1, None, "Sprint")]).unwrap();
 
-        let (idea, previous) = set_idea_image(&conn, "a", Some("a-1.png")).unwrap();
+        let (idea, previous) = set_idea_image(&conn, "a", Some("a-1.png"), Some(&serde_json::json!({ "width": 1200 }))).unwrap();
         assert_eq!((idea.image_file.as_deref(), previous), (Some("a-1.png"), None));
+        assert_eq!(idea.cover_design.unwrap()["width"], 1200);
 
-        let (idea, previous) = set_idea_image(&conn, "a", None).unwrap();
+        let (idea, previous) = set_idea_image(&conn, "a", None, None).unwrap();
+        assert_eq!(idea.cover_design, None);
         assert_eq!((idea.image_file, previous.as_deref()), (None, Some("a-1.png")));
+    }
+
+    #[test]
+    fn starter_templates_are_added_once_and_one_template_is_always_the_default() {
+        let mut conn = memory_db();
+        let design = serde_json::json!({ "background": { "image": "asset:bg-1.jpg" } });
+        let starters = [("One".to_string(), design.clone()), ("Two".to_string(), serde_json::json!({}))];
+        seed_cover_templates(&mut conn, &starters, 1).unwrap();
+        save_cover_template(&conn, "mine", "Mine", &serde_json::json!({ "v": 1 }), 5).unwrap();
+        save_cover_template(&conn, "mine", "Renamed", &serde_json::json!({ "v": 2 }), 6).unwrap();
+
+        let templates = list_cover_templates(&conn).unwrap();
+        assert_eq!(templates.iter().map(|t| (t.name.as_str(), t.is_default)).collect::<Vec<_>>(), [("One", true), ("Two", false), ("Renamed", false)]);
+        assert_eq!((templates[2].created_at, templates[2].updated_at), (5, 6));
+        assert!(template_asset_in_use(&conn, "bg-1.jpg").unwrap());
+
+        set_default_cover_template(&conn, "mine").unwrap();
+        set_default_cover_template(&conn, "missing").unwrap();
+        delete_cover_template(&conn, "starter-0").unwrap();
+        assert!(!template_asset_in_use(&conn, "bg-1.jpg").unwrap());
+        delete_cover_template(&conn, "mine").unwrap();
+        seed_cover_templates(&mut conn, &starters, 9).unwrap();
+
+        let left = list_cover_templates(&conn).unwrap();
+        assert_eq!(left.iter().map(|t| (t.name.as_str(), t.is_default)).collect::<Vec<_>>(), [("Two", true)]);
     }
 
     #[test]
     fn a_channel_can_have_its_own_image_apart_from_the_cover() {
         let mut conn = memory_db();
         insert_ideas(&mut conn, &[planned("a", 1, None, "Sprint")]).unwrap();
-        set_idea_image(&conn, "a", Some("cover.png")).unwrap();
+        set_idea_image(&conn, "a", Some("cover.png"), None).unwrap();
 
-        set_channel_image(&conn, "a", "linkedin_personal", Some("li-1.png")).unwrap();
-        let (idea, previous) = set_channel_image(&conn, "a", "linkedin_personal", Some("li-2.png")).unwrap();
+        set_channel_image(&conn, "a", "linkedin_personal", Some("li-1.png"), Some(&serde_json::json!({}))).unwrap();
+        let (idea, previous) = set_channel_image(&conn, "a", "linkedin_personal", Some("li-2.png"), None).unwrap();
+        assert!(idea.channel_designs.is_empty());
         assert_eq!(previous.as_deref(), Some("li-1.png"));
         assert_eq!(idea.channel_images["linkedin_personal"], "li-2.png");
         assert_eq!(idea.image_file.as_deref(), Some("cover.png"));
 
-        let (idea, previous) = set_channel_image(&conn, "a", "linkedin_personal", None).unwrap();
+        let (idea, previous) = set_channel_image(&conn, "a", "linkedin_personal", None, None).unwrap();
         assert_eq!(previous.as_deref(), Some("li-2.png"));
         assert!(idea.channel_images.is_empty());
     }

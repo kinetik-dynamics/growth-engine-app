@@ -35,6 +35,8 @@ pub struct Config {
 const DB_FILE: &str = "growth-engine.db";
 const CONFIG_FILE: &str = "config.json";
 const IMAGES_DIR: &str = "images";
+/// Pictures the user added for cover templates: backgrounds and logos.
+const TEMPLATE_ASSETS_DIR: &str = "template-assets";
 const SITES_DIR: &str = "sites";
 /// Lives in the OS app-data folder and points at the folder the user moved
 /// the data to (say, on drive D:), so the data survives a reinstall of
@@ -228,8 +230,8 @@ fn copy_data(from: &Path, to: &Path, mode: MoveMode) -> Result<(), String> {
     }
 
     // Lead sites (without their installed packages; the preview reinstalls),
-    // the database backups and the prompt copies.
-    for folder in [SITES_DIR, BACKUPS_DIR, PROMPTS_DIR] {
+    // the database backups, the prompt copies and the template pictures.
+    for folder in [SITES_DIR, BACKUPS_DIR, PROMPTS_DIR, TEMPLATE_ASSETS_DIR] {
         let source = from.join(folder);
         if source.is_dir() {
             let target = to.join(folder);
@@ -479,6 +481,51 @@ pub fn read_image(app: &AppHandle, file: &str) -> Result<Option<String>, String>
     let bytes = fs::read(&path).map_err(|e| format!("Couldn't read the image: {e}"))?;
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("png");
     Ok(Some(image::to_data_url(&bytes, extension)))
+}
+
+fn template_assets_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = data_dir(app)?.join(TEMPLATE_ASSETS_DIR);
+    fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// The path of one template picture. Names come from saved designs, so
+/// anything that could point outside the folder is refused.
+fn template_asset_path(app: &AppHandle, file: &str) -> Result<PathBuf, String> {
+    if file.is_empty() || file.starts_with('.') || file.contains(['/', '\\', ':']) {
+        return Err("That picture name isn't valid.".into());
+    }
+    Ok(template_assets_dir(app)?.join(file))
+}
+
+/// The added backgrounds ("bg-…"), newest first.
+pub fn list_template_backgrounds(app: &AppHandle) -> Result<Vec<String>, String> {
+    let entries = fs::read_dir(template_assets_dir(app)?).map_err(|e| format!("Couldn't read the template pictures: {e}"))?;
+    let mut files: Vec<String> =
+        entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|file| file.starts_with("bg-")).collect();
+    files.sort_by(|a, b| b.cmp(a));
+    Ok(files)
+}
+
+/// Saves a background ("bg") or another picture ("img") and returns its file name.
+pub fn save_template_asset(app: &AppHandle, background: bool, picture: &image::Picture, now: u64) -> Result<String, String> {
+    let file = format!("{}-{now}.{}", if background { "bg" } else { "img" }, picture.extension);
+    fs::write(template_asset_path(app, &file)?, &picture.bytes).map_err(|e| format!("Couldn't save the picture: {e}"))?;
+    Ok(file)
+}
+
+/// The picture as a data URL, or `None` when the file is gone.
+pub fn read_template_asset(app: &AppHandle, file: &str) -> Result<Option<String>, String> {
+    let path = template_asset_path(app, file)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("Couldn't read the picture: {e}"))?;
+    Ok(Some(image::to_data_url(&bytes, path.extension().and_then(|ext| ext.to_str()).unwrap_or("png"))))
+}
+
+pub fn delete_template_asset(app: &AppHandle, file: &str) -> Result<(), String> {
+    fs::remove_file(template_asset_path(app, file)?).map_err(|e| format!("Couldn't delete the picture: {e}"))
 }
 
 /// Best effort: a leftover file only costs disk space.

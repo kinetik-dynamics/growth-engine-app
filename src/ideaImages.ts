@@ -1,5 +1,7 @@
-import { reactive, ref, type Ref } from "vue";
+import { computed, reactive, ref, type Ref } from "vue";
 import { api, errorMessage, type Idea } from "./api";
+import { saveCover } from "./design/covers";
+import type { Design } from "./design/model";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -82,10 +84,25 @@ export function useIdeaImages(idea: Ref<Idea>, onSaved: (idea: Idea) => void) {
   const removeCover = () => run("removing", loadCover, () => api.removeIdeaImage(idea.value.id));
   const removeOwn = (channelId: string) => run("removing", loadOwn, () => api.removeChannelImage(idea.value.id, channelId));
 
+  /** Takes over an idea whose cover, or one channel's own image, was just made. */
+  async function adopt(saved: Idea, channelId: string | null) {
+    idea.value = saved;
+    onSaved(saved);
+    await (channelId ? loadOwn() : loadCover()).catch((caught) => (error.value = errorMessage(caught)));
+  }
+
+  /** Draws the design and saves it. Fails to the caller, which keeps its editor open. */
+  async function saveDesign(design: Design, channelId: string | null) {
+    await adopt(await saveCover(idea.value.id, channelId, design), channelId);
+  }
+
+  const ideaId = computed(() => idea.value.id);
+  const designFor = (channelId: string | null): Design | null => (channelId ? idea.value.channelDesigns[channelId] : idea.value.coverDesign) ?? null;
+
   /** The image a channel's post goes out with while its image is on. */
   const imageFor = (channelId: string): string | null => own.value[channelId] ?? cover.value;
 
-  return reactive({ cover, own, busy, error, apiReady, load, upload, generate, removeCover, removeOwn, imageFor });
+  return reactive({ cover, own, busy, error, apiReady, load, upload, generate, removeCover, removeOwn, imageFor, ideaId, adopt, saveDesign, designFor });
 }
 
 export type IdeaImages = ReturnType<typeof useIdeaImages>;

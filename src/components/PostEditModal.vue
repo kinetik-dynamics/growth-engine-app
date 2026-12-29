@@ -134,9 +134,9 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
           </div>
           <section>
             <div class="pd-label">Cover image</div>
-            <CoverImageEditor ref="coverEditor" v-model:prompt="prompt" :images="images" />
+            <CoverImageEditor ref="coverEditor" v-model:prompt="prompt" :images="images" :post="{ title, text }" />
           </section>
-          <ChannelImages v-model:off="off" :images="images" :channels="channels" />
+          <ChannelImages v-model:off="off" :images="images" :post="{ title, text }" :channels="channels" />
         </div>
         <aside class="pe-preview">
           <PostPreview :channels="channels" :text="text" :image-for="(id) => (off.includes(id) ? null : images.imageFor(id))" :when-for="() => when" />

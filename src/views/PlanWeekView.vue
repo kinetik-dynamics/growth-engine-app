@@ -19,9 +19,12 @@ import { channelsFor, MAX_POSTS_PER_CHANNEL, nextMonday, slotsFor, weekLabel } f
 import Icon from "../components/Icon.vue";
 import PlatformIcon from "../components/PlatformIcon.vue";
 import SectionCard from "../components/SectionCard.vue";
+import TemplateGrid from "../components/design/TemplateGrid.vue";
+import { loadTemplates, makeCovers } from "../design/covers";
+import type { CoverTemplate } from "../design/model";
 
 const props = defineProps<{ websiteUrl: string | null }>();
-const emit = defineEmits<{ close: []; generated: [ideas: Idea[], requested: number]; openSettings: [] }>();
+const emit = defineEmits<{ close: []; generated: [ideas: Idea[], requested: number, coverProblem: string]; openSettings: [] }>();
 
 const STEPS = ["Posts per channel", "Creation mode", "Images"];
 const TOPIC_TITLE_MAX = 120;
@@ -62,8 +65,12 @@ function toggleOffer(item: Offer) {
 const mode = ref<"ai" | "swipe">("ai");
 const provider = ref("");
 const withImages = ref(false);
-/** With images: draw them with the image API, or only write each idea's image prompt. */
-const imageMode = ref<"generate" | "prompt">("prompt");
+/** With images: fill in a cover template, draw them with the image API, or only write each idea's image prompt. */
+const imageMode = ref<"template" | "generate" | "prompt">("template");
+const templates = ref<CoverTemplate[]>([]);
+const templateId = ref("");
+const template = computed(() => templates.value.find((item) => item.id === templateId.value) ?? null);
+const usesTemplate = computed(() => withImages.value && imageMode.value === "template");
 const imageApi = ref<ImageApiStatus | null>(null);
 
 /* Idea skill per channel, prefilled from Settings > Idea skills */
@@ -100,6 +107,7 @@ const hasTopic = computed(() => topicTitle.value.trim() !== "" || topicDescripti
 const canContinue = computed(() => {
   if (step.value === 1) return total.value > 0 && offerIds.value.length > 0;
   if (step.value === 2) return mode.value === "ai" && provider.value !== "";
+  if (usesTemplate.value) return !!template.value;
   return !(withImages.value && imageMode.value === "generate" && !imageApi.value?.configured);
 });
 /** Why Next is disabled, so the footer can say it instead of leaving the user guessing. */
@@ -107,6 +115,7 @@ const blocker = computed(() => {
   if (loading.value || canContinue.value) return "";
   if (step.value === 1) return total.value === 0 ? "Add at least one post to a channel." : "Pick at least one focus offer.";
   if (step.value === 2) return "Pick an AI agent to write the ideas.";
+  if (step.value === 3 && usesTemplate.value) return "Pick a template for the covers.";
   if (step.value === 3) return "Add an image API key in Settings, or pick image prompts only.";
   return "";
 });
@@ -115,16 +124,17 @@ onMounted(async () => {
   unlisten = await listen<PlanProgress>("plan-progress", ({ payload }) => onProgress(payload));
   try {
     let channelSkills: ChannelSkill[];
-    [, clis.value, ideaCounts.value, skills.value, channelSkills, imageApi.value] = await Promise.all([
+    [, clis.value, ideaCounts.value, skills.value, channelSkills, imageApi.value, templates.value] = await Promise.all([
       loadOffers(1),
       api.detectClis(),
       api.offerIdeaCounts(),
       api.listSkills(),
       api.listChannelSkills(),
       api.getImageApi(),
+      loadTemplates(),
     ]);
     for (const row of channelSkills) channelSkillIds[row.channelId] = row.skillId;
-    if (imageApi.value.configured) imageMode.value = "generate";
+    templateId.value = (templates.value.find((item) => item.isDefault) ?? templates.value[0])?.id ?? "";
     hasOffers.value = offers.value.length > 0;
     pickedOffers.value = offers.value.slice(0, 1);
     provider.value = installed.value[0]?.id ?? "";
@@ -215,7 +225,7 @@ async function generate() {
       provider: provider.value,
       offerIds: offerIds.value,
       slots,
-      withImages: withImages.value,
+      withImages: withImages.value && !usesTemplate.value,
       generateImages: withImages.value && imageMode.value === "generate",
       channelSkills: Object.fromEntries(
         activeChannels.value.flatMap((channel) => {
@@ -227,7 +237,8 @@ async function generate() {
       topicDescription: topicDescription.value.trim(),
     });
     if (outcome.kind === "created") {
-      emit("generated", outcome.ideas, slots.length);
+      const covers = usesTemplate.value && template.value ? await drawCovers(outcome.ideas, template.value) : { ideas: outcome.ideas, problem: "" };
+      emit("generated", covers.ideas, slots.length, covers.problem);
     } else {
       neededTools.value = outcome.tools;
     }
@@ -239,6 +250,23 @@ async function generate() {
   }
 }
 
+/** The ideas are saved by now, so a cover that fails is reported and never loses them. */
+async function drawCovers(ideas: Idea[], { name, design }: CoverTemplate) {
+  const saved = new Map(ideas.map((idea) => [idea.id, idea]));
+  liveText.value = "";
+  activity.value.push({ kind: "stage", message: `Making ${ideas.length} covers with "${name}"` });
+  const { made, problem } = await makeCovers({
+    posts: ideas.map((idea) => ({ id: idea.id, title: idea.title, text: idea.suggestedDraft || idea.shortNotes })),
+    design,
+    provider: provider.value,
+    onSaved: (idea) => saved.set(idea.id, idea),
+    onProgress: (done) => activity.value.push({ kind: "stage", message: `Made cover ${done} of ${ideas.length}` }),
+    stopped: () => stopping.value,
+  });
+  const missing = made === ideas.length ? "" : `Only ${made} of ${ideas.length} covers were made. ${problem}`.trim();
+  return { ideas: [...saved.values()], problem: missing };
+}
+
 function openImageSettings() {
   settingsSection.value = "images";
   emit("openSettings");
@@ -247,6 +275,7 @@ function openImageSettings() {
 const coverImagesLabel = computed(() => {
   if (step.value <= 2) return "Picked later";
   if (!withImages.value) return "No";
+  if (usesTemplate.value) return `Yes · ${template.value?.name ?? "template"}`;
   return imageMode.value === "generate" ? "Yes · drawn by API" : "Yes · prompts only";
 });
 
@@ -488,7 +517,7 @@ async function allowAndRetry() {
                 >
                   <span class="pw-choice-icon"><Icon name="eye" :size="16" /></span>
                   <b>Yes, with images</b>
-                  <span>The agent adds a cover image brief to each idea.</span>
+                  <span>Each idea gets a cover, or a prompt to make one.</span>
                 </button>
                 <button
                   type="button"
@@ -505,8 +534,20 @@ async function allowAndRetry() {
               </div>
             </SectionCard>
 
-            <SectionCard v-if="withImages" icon="sparkles" title="How to make the images" hint="Draw them now, or get a prompt to use in any image tool.">
-              <div class="pw-choices">
+            <SectionCard v-if="withImages" icon="sparkles" title="How to make the images" hint="Fill in a template, draw them, or get a prompt to use in any image tool.">
+              <div class="pw-choices pw-choices-3">
+                <button
+                  type="button"
+                  class="pw-choice"
+                  :class="{ selected: imageMode === 'template' }"
+                  :aria-pressed="imageMode === 'template'"
+                  :disabled="generating"
+                  @click="imageMode = 'template'"
+                >
+                  <span class="pw-choice-icon"><Icon name="layoutDashboard" :size="16" /></span>
+                  <b>Use a template</b>
+                  <span>Same design every time; the agent writes the texts for each idea.</span>
+                </button>
                 <button
                   type="button"
                   class="pw-choice"
@@ -533,6 +574,7 @@ async function allowAndRetry() {
                   <span>Copy each idea's prompt on its Write post page, make the image anywhere, then upload it.</span>
                 </button>
               </div>
+              <TemplateGrid v-if="imageMode === 'template'" v-model="templateId" :templates="templates" :disabled="generating" style="margin-top: 14px" />
               <div v-if="imageMode === 'generate' && !imageApi?.configured" class="wp-alert wp-alert-info pw-image-setup" role="status">
                 <Icon name="alertCircle" :size="16" />
                 <span>
