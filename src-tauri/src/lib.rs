@@ -416,6 +416,37 @@ fn remove_idea_image(app: AppHandle, id: String) -> Result<Idea, String> {
     attach_image(&app, &id, None)
 }
 
+/// A channel's own image as a data URL, if it has one.
+#[tauri::command]
+fn channel_image(app: AppHandle, id: String, channel_id: String) -> Result<Option<String>, String> {
+    match db::get_idea(&store::database(&app)?, &id)?.channel_images.get(&channel_id) {
+        Some(file) => store::read_image(&app, file),
+        None => Ok(None),
+    }
+}
+
+/// Points one channel at its own image file and removes the one it replaced.
+fn attach_channel_image(app: &AppHandle, id: &str, channel_id: &str, picture: Option<&image::Picture>) -> Result<Idea, String> {
+    let file = picture.map(|picture| store::save_image(app, id, picture, now_ms())).transpose()?;
+    let (idea, previous) = db::set_channel_image(&store::database(app)?, id, channel_id, file.as_deref())?;
+    if let Some(previous) = previous.filter(|previous| Some(previous) != file.as_ref()) {
+        store::delete_image(app, &previous);
+    }
+    Ok(idea)
+}
+
+/// Saves an image the user picked for one channel, used there instead of the cover.
+#[tauri::command]
+fn set_channel_image(app: AppHandle, id: String, channel_id: String, data_url: String) -> Result<Idea, String> {
+    let picture = image::from_data_url(&data_url)?;
+    attach_channel_image(&app, &id, &channel_id, Some(&picture))
+}
+
+#[tauri::command]
+fn remove_channel_image(app: AppHandle, id: String, channel_id: String) -> Result<Idea, String> {
+    attach_channel_image(&app, &id, &channel_id, None)
+}
+
 /// Draws the idea's cover image from `prompt` (its saved brief when blank).
 #[tauri::command]
 async fn generate_idea_image(app: AppHandle, id: String, prompt: Option<String>) -> Result<Idea, String> {
@@ -479,9 +510,19 @@ async fn upload_idea(app: &AppHandle, config: &Config, id: &str) -> Result<Idea,
         Some(file) => store::read_image(app, file)?,
         None => None,
     };
+    // Read before anything is sent, so an unreadable file stops the send.
+    let mut channel_images = Vec::new();
+    for channel in &idea.publish_channels {
+        if let Some(file) = idea.channel_images.get(&channel.id) {
+            if let Some(image) = store::read_image(app, file)? {
+                channel_images.push((channel.id.clone(), image));
+            }
+        }
+    }
 
     let body = serde_json::json!({
         "image": image,
+        "image_channels": channel_images.iter().map(|(channel, _)| channel).collect::<Vec<_>>(),
         "external_id": idea.id,
         "offer_id": idea.offer_id,
         "title": idea.title,
@@ -503,7 +544,21 @@ async fn upload_idea(app: &AppHandle, config: &Config, id: &str) -> Result<Idea,
     });
     let response = api::post(&config.session.base_url, &config.token, "/api/ideas", &body).await?;
 
-    db::mark_sent(&store::database(app)?, id, response["idea"]["id"].as_i64(), now_ms())
+    let sent = db::mark_sent(&store::database(app)?, id, response["idea"]["id"].as_i64(), now_ms())?;
+
+    // An older main site ignores these choices and would post the cover everywhere.
+    let picks_images = !channel_images.is_empty() || sent.publish_channels.iter().any(|channel| !channel.with_image);
+    if picks_images && response["channelImages"] != true {
+        return Err("The main site can't set images per channel yet. Update it, or turn the image on and use the cover for every channel.".into());
+    }
+    if !channel_images.is_empty() {
+        let path = format!("/api/ideas/{}/channel-images", remote_id_of(&sent)?);
+        for (channel, image) in &channel_images {
+            let body = serde_json::json!({ "channel": channel, "image": image });
+            api::post_slow(&config.session.base_url, &config.token, &path, &body, 60).await?;
+        }
+    }
+    Ok(sent)
 }
 
 fn non_empty(value: &str) -> Option<String> {
@@ -556,6 +611,7 @@ async fn publish_idea(app: AppHandle, id: String) -> Result<Idea, String> {
             "id": channel.id,
             "scheduled_date": channel.scheduled_date,
             "scheduled_time": channel.scheduled_time,
+            "with_image": channel.with_image,
         })).collect::<Vec<_>>(),
     });
     let path = format!("/api/ideas/{}/posts", remote_id_of(&idea)?);
@@ -596,6 +652,7 @@ async fn publish_ideas(app: AppHandle, ideas: Vec<BulkIdea>) -> Result<Vec<Idea>
             "text": if idea.suggested_draft.trim().is_empty() { None } else { Some(&idea.suggested_draft) },
             "scheduled_date": picked.scheduled_date,
             "scheduled_time": picked.scheduled_time,
+            "channels_without_image": idea.publish_channels.iter().filter(|channel| !channel.with_image).map(|channel| &channel.id).collect::<Vec<_>>(),
         });
         let mut channels = picked.channels.clone();
         channels.sort();
@@ -2435,6 +2492,9 @@ pub fn run() {
             set_idea_image,
             remove_idea_image,
             generate_idea_image,
+            channel_image,
+            set_channel_image,
+            remove_channel_image,
             list_ideas,
             add_idea,
             delete_idea,

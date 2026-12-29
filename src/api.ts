@@ -142,6 +142,8 @@ export interface Idea {
   publishedAt: number | null;
   /** The cover image's file in the app folder; load it with api.ideaImage. */
   imageFile: string | null;
+  /** Channel id → image file, for channels with their own image; load one with api.channelImage. */
+  channelImages: Record<string, string>;
   /** The idea skill the plan wrote this idea with. */
   skillName: string | null;
 }
@@ -150,6 +152,8 @@ export interface ChannelSchedule {
   id: string;
   scheduledDate: string | null;
   scheduledTime: string | null;
+  /** Off when the post goes out here as text only. */
+  withImage: boolean;
 }
 
 /** The fields the idea page can change. */
@@ -198,7 +202,16 @@ export interface RemoteComposer {
     publishStatus: "Draft" | "Sent" | null;
   };
   channels: ComposerChannel[];
-  posts: { channelId: string; text: string; pattern: string | null; status: string; scheduledDate: string | null; scheduledTime: string | null }[];
+  posts: {
+    channelId: string;
+    text: string;
+    pattern: string | null;
+    status: string;
+    scheduledDate: string | null;
+    scheduledTime: string | null;
+    /** Missing on a main site that can't set images per channel yet. */
+    withImage?: boolean;
+  }[];
 }
 
 export interface BulkIdeaSchedule {
@@ -845,6 +858,9 @@ export const api = {
   setIdeaImage: (id: string, dataUrl: string) => invoke<Idea>("set_idea_image", { id, dataUrl }),
   removeIdeaImage: (id: string) => invoke<Idea>("remove_idea_image", { id }),
   generateIdeaImage: (id: string, prompt: string | null) => invoke<Idea>("generate_idea_image", { id, prompt }),
+  channelImage: (id: string, channelId: string) => invoke<string | null>("channel_image", { id, channelId }),
+  setChannelImage: (id: string, channelId: string, dataUrl: string) => invoke<Idea>("set_channel_image", { id, channelId, dataUrl }),
+  removeChannelImage: (id: string, channelId: string) => invoke<Idea>("remove_channel_image", { id, channelId }),
   listIdeas: (tab: IdeaTab, page = 1) => invoke<IdeaPage>("list_ideas", { tab, page }),
   addIdea: (title: string) => invoke<Idea>("add_idea", { title }),
   deleteIdea: (id: string) => invoke<void>("delete_idea", { id }),

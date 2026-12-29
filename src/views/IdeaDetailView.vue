@@ -3,12 +3,16 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage, type ComposerChannel, type Idea, type IdeaEdit, type RemoteComposer, type Session } from "../api";
 import { CONNECTIONS_PATH, DEFAULT_POST_TIME, localDateFromToday } from "../publish";
-import { formatPostPreviewHtml, type FormatMode } from "../textFormatter";
+import { useIdeaImages } from "../ideaImages";
+import type { FormatMode } from "../textFormatter";
 import Icon from "../components/Icon.vue";
 import SectionCard from "../components/SectionCard.vue";
 import ChannelPicker from "../components/ChannelPicker.vue";
 import ChannelAvatar from "../components/ChannelAvatar.vue";
+import ChannelImages from "../components/ChannelImages.vue";
+import CoverImageEditor from "../components/CoverImageEditor.vue";
 import FormatToolbar from "../components/FormatToolbar.vue";
+import PostPreview from "../components/PostPreview.vue";
 import PlatformIcon from "../components/PlatformIcon.vue";
 import { plannedChannel } from "../channels";
 
@@ -31,6 +35,8 @@ const details = reactive({
 const text = ref(props.idea.suggestedDraft || [props.idea.title, props.idea.shortNotes].filter(Boolean).join("\n\n"));
 const pattern = ref(props.idea.pattern);
 const selectedIds = ref<string[]>(props.idea.publishChannels.map((channel) => channel.id));
+/** The channels whose post goes out as text only. */
+const imageOff = ref<string[]>(props.idea.publishChannels.filter((channel) => !channel.withImage).map((channel) => channel.id));
 const schedules = reactive<Record<string, Schedule>>({});
 for (const channel of props.idea.publishChannels) {
   schedules[channel.id] = { date: channel.scheduledDate ?? "", time: channel.scheduledTime ?? "" };
@@ -41,7 +47,6 @@ const patterns = ref<string[]>([]);
 const loading = ref(true);
 const remote = ref<RemoteComposer | null>(null);
 const remoteDiffers = ref(false);
-const previewId = ref<string | null>(null);
 const formatMode = ref<FormatMode>("unicode");
 const textarea = ref<HTMLTextAreaElement | null>(null);
 const busy = ref<"" | "saving" | "sending" | "publishing" | "deleting">("");
@@ -51,80 +56,12 @@ const loadError = ref("");
 const confirmingDelete = ref(false);
 const current = ref<Idea>(props.idea);
 
-/* Cover image: saved right away, apart from the other edits */
-const coverImage = ref<string | null>(null);
-const imageBusy = ref<"" | "uploading" | "generating" | "removing">("");
-const imageError = ref("");
-const imageApiReady = ref(false);
-const promptCopied = ref(false);
-const fileInput = ref<HTMLInputElement | null>(null);
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const images = useIdeaImages(current, (idea) => emit("saved", idea));
+const coverEditor = ref<InstanceType<typeof CoverImageEditor> | null>(null);
 
-async function loadCoverImage() {
-  coverImage.value = current.value.imageFile ? await api.ideaImage(current.value.id) : null;
-}
-
-function pickImage() {
-  imageError.value = "";
-  fileInput.value?.click();
-}
-
-function readAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject("The image couldn't be read.");
-    reader.readAsDataURL(file);
-  });
-}
-
-async function imageAction(kind: "uploading" | "generating" | "removing", action: () => Promise<Idea>) {
-  imageError.value = "";
-  imageBusy.value = kind;
-  try {
-    current.value = await action();
-    emit("saved", current.value);
-    await loadCoverImage();
-  } catch (caught) {
-    imageError.value = errorMessage(caught);
-  } finally {
-    imageBusy.value = "";
-  }
-}
-
-async function onImagePicked(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file) return;
-  if (!file.type.startsWith("image/")) {
-    imageError.value = "Pick a PNG, JPG, WebP or GIF image.";
-    return;
-  }
-  if (file.size > MAX_IMAGE_BYTES) {
-    imageError.value = "The image is larger than 8 MB. Pick a smaller one.";
-    return;
-  }
-  await imageAction("uploading", async () => api.setIdeaImage(current.value.id, await readAsDataUrl(file)));
-}
-
-/** The prompt is saved with the idea first, so the image and its prompt stay together. */
-const generateImage = () =>
-  imageAction("generating", async () => {
-    if (details.title.trim()) await persist();
-    return api.generateIdeaImage(current.value.id, details.imagePrompt.trim() || null);
-  });
-
-const removeImage = () => imageAction("removing", () => api.removeIdeaImage(current.value.id));
-
-async function copyPrompt() {
-  try {
-    await navigator.clipboard.writeText(details.imagePrompt);
-    promptCopied.value = true;
-    window.setTimeout(() => (promptCopied.value = false), 1500);
-  } catch {
-    imageError.value = "Couldn't copy. Select the prompt and copy it by hand.";
-  }
+/** The prompt is saved with the idea before its image is generated. */
+async function savePrompt() {
+  if (details.title.trim()) await persist();
 }
 
 /** A slot the idea was planned for is the first suggestion, else tomorrow at 9. */
@@ -142,9 +79,6 @@ const planned = computed(() => plannedChannel(current.value));
 const plannedStyle = computed(() => (planned.value ? { "--ch": planned.value.color, "--ch-soft": planned.value.soft } : undefined));
 
 const selectedChannels = computed(() => channels.value.filter((channel) => selectedIds.value.includes(channel.id)));
-const previewChannel = computed(
-  () => selectedChannels.value.find((channel) => channel.id === previewId.value) ?? selectedChannels.value[0] ?? null,
-);
 const patternOptions = computed(() => {
   const names = [...patterns.value];
   if (pattern.value && !names.includes(pattern.value)) names.unshift(pattern.value);
@@ -193,6 +127,7 @@ function useRemoteVersion() {
   pattern.value = data.posts[0]?.pattern ?? data.idea.pattern ?? "";
   if (data.posts.length) {
     selectedIds.value = data.posts.map((post) => post.channelId).filter((id) => channels.value.some((c) => c.id === id));
+    imageOff.value = data.posts.filter((post) => post.withImage === false).map((post) => post.channelId);
     for (const post of data.posts) {
       schedules[post.channelId] = { date: post.scheduledDate ?? defaultSchedule().date, time: post.scheduledTime ?? defaultSchedule().time };
     }
@@ -252,8 +187,7 @@ async function load() {
 
 onMounted(() => {
   load();
-  loadCoverImage().catch((caught) => (imageError.value = errorMessage(caught)));
-  api.getImageApi().then((status) => (imageApiReady.value = status.configured)).catch(() => {});
+  images.load();
 });
 
 function edit(): IdeaEdit {
@@ -274,6 +208,7 @@ function edit(): IdeaEdit {
       id: channel.id,
       scheduledDate: scheduleFor(channel.id).date || null,
       scheduledTime: scheduleFor(channel.id).time || null,
+      withImage: !imageOff.value.includes(channel.id),
     })),
   };
 }
@@ -485,7 +420,7 @@ function openConnections() {
               :textarea="textarea"
               show-mode-switch
               show-image
-              @image="pickImage"
+              @image="coverEditor?.pick()"
             />
             <textarea
               ref="textarea"
@@ -495,76 +430,16 @@ function openConnections() {
               placeholder="What do you want to share with your audience?"
               aria-label="Post"
             ></textarea>
-            <div v-if="coverImage" class="ci-attached">
-              <img :src="coverImage" alt="" />
-              <span>Cover image attached. It goes out with the post.</span>
-              <button type="button" class="wp-link" :disabled="imageBusy !== ''" @click="removeImage">Remove</button>
+            <div v-if="images.cover" class="ci-attached">
+              <img :src="images.cover" alt="" />
+              <span>Cover image attached. Choose below which channels show it.</span>
+              <button type="button" class="wp-link" :disabled="images.busy !== ''" @click="images.removeCover()">Remove</button>
             </div>
           </SectionCard>
 
-          <SectionCard icon="image" title="Cover image" hint="Goes out with the post on every channel.">
-            <input
-              ref="fileInput"
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              class="ci-file"
-              tabindex="-1"
-              aria-hidden="true"
-              @change="onImagePicked"
-            />
-            <div class="ci">
-              <div v-if="coverImage" class="ci-preview" :class="{ busy: imageBusy !== '' }">
-                <img :src="coverImage" alt="Cover image" />
-              </div>
-              <button v-else type="button" class="ci-empty" :disabled="imageBusy !== ''" @click="pickImage">
-                <span v-if="imageBusy" class="spinner"></span>
-                <Icon v-else name="image" :size="28" />
-                <b>{{ imageBusy === "generating" ? "Drawing the image…" : imageBusy === "uploading" ? "Uploading…" : "No cover image yet" }}</b>
-                <span>Upload one, or generate it from the prompt below.</span>
-              </button>
-
-              <div class="ci-actions">
-                <button type="button" class="wp-btn" :disabled="imageBusy !== ''" @click="pickImage">
-                  <Icon name="upload" :size="14" /> {{ coverImage ? "Replace image" : "Upload image" }}
-                </button>
-                <button
-                  type="button"
-                  class="wp-btn"
-                  :disabled="imageBusy !== '' || !imageApiReady || !details.imagePrompt.trim()"
-                  :title="!imageApiReady ? 'Add an image API key in Settings > Image API first' : !details.imagePrompt.trim() ? 'Write an image prompt first' : 'Draw a new image from the prompt'"
-                  @click="generateImage"
-                >
-                  <span v-if="imageBusy === 'generating'" class="spinner" style="width: 13px; height: 13px; border-width: 1.5px"></span>
-                  <Icon v-else name="sparkles" :size="14" />
-                  {{ imageBusy === "generating" ? "Generating…" : coverImage ? "Regenerate" : "Generate" }}
-                </button>
-                <button v-if="coverImage" type="button" class="wp-btn wp-btn-danger-ghost" :disabled="imageBusy !== ''" @click="removeImage">
-                  <Icon name="trash" :size="14" /> Remove
-                </button>
-              </div>
-
-              <div v-if="imageError" class="wp-alert wp-alert-error" role="alert">
-                <Icon name="alertCircle" :size="16" /> <span>{{ imageError }}</span>
-              </div>
-
-              <label class="wp-field">
-                <span class="ci-prompt-label">
-                  Image prompt
-                  <button type="button" class="wp-link" :disabled="!details.imagePrompt.trim()" @click.prevent="copyPrompt">
-                    <Icon :name="promptCopied ? 'check' : 'copy'" :size="12" /> {{ promptCopied ? "Copied" : "Copy" }}
-                  </button>
-                </span>
-                <textarea
-                  v-model="details.imagePrompt"
-                  rows="3"
-                  class="wp-input"
-                  placeholder="Describe the cover image: subject, composition, style. Saved with the idea."
-                ></textarea>
-                <span v-if="!imageApiReady" class="wp-muted">
-                  No image API set up: copy the prompt, make the image in any tool, then upload it here.
-                </span>
-              </label>
-            </div>
+          <SectionCard icon="image" title="Cover image" hint="Goes out with the post. Turn it off, or use a different image, per channel.">
+            <CoverImageEditor ref="coverEditor" v-model:prompt="details.imagePrompt" :images="images" :before-generate="savePrompt" />
+            <ChannelImages v-model:off="imageOff" :images="images" :channels="selectedChannels" style="margin-top: 16px" />
           </SectionCard>
 
           <SectionCard icon="calendarClock" title="Schedule" hint="When each channel's post goes out. Used when you press Send to published.">
@@ -589,37 +464,12 @@ function openConnections() {
       </main>
 
       <aside class="wp-preview">
-        <div class="wp-preview-head">
-          <span class="wp-preview-label"><Icon name="eye" :size="14" /> Live preview</span>
-          <div v-if="selectedChannels.length > 1" class="wp-preview-tabs">
-            <button
-              v-for="channel in selectedChannels"
-              :key="channel.id"
-              :class="{ active: previewChannel?.id === channel.id }"
-              @click="previewId = channel.id"
-            >
-              {{ channel.name.split(" · ")[1] ?? channel.name }}
-            </button>
-          </div>
-        </div>
-        <div v-if="previewChannel" class="wp-preview-card">
-          <div class="wp-preview-author">
-            <ChannelAvatar :channel="previewChannel" />
-            <div style="min-width: 0">
-              <div class="wp-preview-name">{{ previewChannel.handleOrSub }}</div>
-              <div class="wp-preview-sub">{{ previewChannel.name }}</div>
-            </div>
-          </div>
-          <!-- formatPostPreviewHtml escapes the text before adding its own tags -->
-          <div v-if="text.trim()" class="wp-preview-text" v-html="formatPostPreviewHtml(text)"></div>
-          <div v-else class="wp-preview-empty">Your post will appear here as you type…</div>
-          <img v-if="coverImage" class="wp-preview-image" :src="coverImage" alt="Cover image" />
-          <div class="wp-preview-foot">
-            <span>Like · Comment · Repost</span>
-            <span>{{ scheduleFor(previewChannel.id).date }} · {{ scheduleFor(previewChannel.id).time }}</span>
-          </div>
-        </div>
-        <div v-else class="wp-preview-none">Pick a channel to preview the post.</div>
+        <PostPreview
+          :channels="selectedChannels"
+          :text="text"
+          :image-for="(id) => (imageOff.includes(id) ? null : images.imageFor(id))"
+          :when-for="(id) => `${scheduleFor(id).date} · ${scheduleFor(id).time}`"
+        />
       </aside>
     </div>
   </div>

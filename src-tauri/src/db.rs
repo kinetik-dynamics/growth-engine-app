@@ -4,6 +4,7 @@
 
 use rusqlite::{params, Connection, Row};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -69,6 +70,10 @@ pub struct Idea {
     /// File name of the cover image in the app's images folder, if any.
     #[serde(default)]
     pub image_file: Option<String>,
+    /// Channel id → image file, for channels that get their own image
+    /// instead of the cover.
+    #[serde(default)]
+    pub channel_images: BTreeMap<String, String>,
     /// The idea skill the plan wrote this idea with.
     #[serde(default)]
     pub skill_name: Option<String>,
@@ -103,6 +108,14 @@ pub struct ChannelSchedule {
     pub scheduled_date: Option<String>,
     #[serde(default)]
     pub scheduled_time: Option<String>,
+    /// Off when the post goes out here as text only.
+    #[serde(default = "yes")]
+    pub with_image: bool,
+}
+
+/// Channels saved before images could be turned off had them on.
+fn yes() -> bool {
+    true
 }
 
 /// The fields a user can change on the idea's page.
@@ -155,6 +168,7 @@ impl Idea {
             publish_channels: Vec::new(),
             published_at: None,
             image_file: None,
+            channel_images: BTreeMap::new(),
             skill_name: None,
         }
     }
@@ -369,7 +383,7 @@ CREATE TABLE IF NOT EXISTS post_analytics (
 const IDEA_COLUMNS: &str = "id, title, short_notes, pain_addressed, target_keyword, pattern, tag, source, \
     channel_id, channel_name, scheduled_date, scheduled_time, offer_id, offer_name, suggested_draft, \
     image_prompt, status, provider, created_at, sent_at, remote_id, publish_channels, published_at, \
-    channel_platform, topic_title, topic_description, image_file, skill_name";
+    channel_platform, topic_title, topic_description, image_file, skill_name, channel_images";
 
 /// Columns added after the first release; `migrate` adds any that are missing.
 /// Site columns added after the table first shipped.
@@ -384,7 +398,7 @@ const ADDED_SITE_COLUMNS: [(&str, &str); 8] = [
     ("skill_id", "TEXT"),
 ];
 
-const ADDED_IDEA_COLUMNS: [(&str, &str); 9] = [
+const ADDED_IDEA_COLUMNS: [(&str, &str); 10] = [
     ("sent_at", "INTEGER"),
     ("remote_id", "INTEGER"),
     ("publish_channels", "TEXT NOT NULL DEFAULT '[]'"),
@@ -394,6 +408,7 @@ const ADDED_IDEA_COLUMNS: [(&str, &str); 9] = [
     ("topic_description", "TEXT"),
     ("image_file", "TEXT"),
     ("skill_name", "TEXT"),
+    ("channel_images", "TEXT NOT NULL DEFAULT '{}'"),
 ];
 
 /// Ideas planned before `channel_platform` existed still carry the
@@ -407,6 +422,10 @@ const BACKFILL_CHANNEL_PLATFORM: &str = "UPDATE ideas SET channel_platform = CAS
 
 fn channels_json(channels: &[ChannelSchedule]) -> String {
     serde_json::to_string(channels).unwrap_or_else(|_| "[]".into())
+}
+
+fn images_json(images: &BTreeMap<String, String>) -> String {
+    serde_json::to_string(images).unwrap_or_else(|_| "{}".into())
 }
 
 fn describe(error: rusqlite::Error) -> String {
@@ -477,6 +496,7 @@ fn idea_from_row(row: &Row) -> rusqlite::Result<Idea> {
         topic_description: row.get(25)?,
         image_file: row.get(26)?,
         skill_name: row.get(27)?,
+        channel_images: serde_json::from_str(&row.get::<_, String>(28)?).unwrap_or_default(),
     })
 }
 
@@ -549,7 +569,7 @@ pub fn insert_ideas(conn: &mut Connection, ideas: &[Idea]) -> Result<(), String>
         let mut statement = transaction
             .prepare(&format!(
                 "INSERT OR IGNORE INTO ideas ({IDEA_COLUMNS}) VALUES \
-                 (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)"
+                 (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)"
             ))
             .map_err(describe)?;
         for idea in ideas {
@@ -583,6 +603,7 @@ pub fn insert_ideas(conn: &mut Connection, ideas: &[Idea]) -> Result<(), String>
                     idea.topic_description,
                     idea.image_file,
                     idea.skill_name,
+                    images_json(&idea.channel_images),
                 ])
                 .map_err(describe)?;
         }
@@ -719,6 +740,19 @@ pub fn revoke_permission(conn: &Connection, provider: &str, tool: &str) -> Resul
 pub fn set_idea_image(conn: &Connection, id: &str, file: Option<&str>) -> Result<(Idea, Option<String>), String> {
     let previous = get_idea(conn, id)?.image_file;
     conn.execute("UPDATE ideas SET image_file = ?2 WHERE id = ?1", params![id, file])
+        .map_err(describe)?;
+    Ok((get_idea(conn, id)?, previous))
+}
+
+/// Gives one channel its own image file (or none, so it uses the cover
+/// again) and returns the file it replaced, so the caller can delete it.
+pub fn set_channel_image(conn: &Connection, id: &str, channel_id: &str, file: Option<&str>) -> Result<(Idea, Option<String>), String> {
+    let mut images = get_idea(conn, id)?.channel_images;
+    let previous = match file {
+        Some(file) => images.insert(channel_id.to_string(), file.to_string()),
+        None => images.remove(channel_id),
+    };
+    conn.execute("UPDATE ideas SET channel_images = ?2 WHERE id = ?1", params![id, images_json(&images)])
         .map_err(describe)?;
     Ok((get_idea(conn, id)?, previous))
 }
@@ -1725,6 +1759,7 @@ mod tests {
                     id: "linkedin_personal".into(),
                     scheduled_date: Some("2026-12-01".into()),
                     scheduled_time: Some("09:00".into()),
+                    with_image: false,
                 }],
             },
         )
@@ -1732,6 +1767,7 @@ mod tests {
 
         assert_eq!(edited.title, "Sharper hook");
         assert_eq!(edited.publish_channels[0].scheduled_date.as_deref(), Some("2026-12-01"));
+        assert!(!edited.publish_channels[0].with_image);
         assert_eq!(edited.channel_id.as_deref(), Some("x_profile"));
         assert_eq!(edited.suggested_draft, "New draft");
         assert_eq!(edited.image_prompt, None);
@@ -1954,6 +1990,29 @@ mod tests {
 
         let (idea, previous) = set_idea_image(&conn, "a", None).unwrap();
         assert_eq!((idea.image_file, previous.as_deref()), (None, Some("a-1.png")));
+    }
+
+    #[test]
+    fn a_channel_can_have_its_own_image_apart_from_the_cover() {
+        let mut conn = memory_db();
+        insert_ideas(&mut conn, &[planned("a", 1, None, "Sprint")]).unwrap();
+        set_idea_image(&conn, "a", Some("cover.png")).unwrap();
+
+        set_channel_image(&conn, "a", "linkedin_personal", Some("li-1.png")).unwrap();
+        let (idea, previous) = set_channel_image(&conn, "a", "linkedin_personal", Some("li-2.png")).unwrap();
+        assert_eq!(previous.as_deref(), Some("li-1.png"));
+        assert_eq!(idea.channel_images["linkedin_personal"], "li-2.png");
+        assert_eq!(idea.image_file.as_deref(), Some("cover.png"));
+
+        let (idea, previous) = set_channel_image(&conn, "a", "linkedin_personal", None).unwrap();
+        assert_eq!(previous.as_deref(), Some("li-2.png"));
+        assert!(idea.channel_images.is_empty());
+    }
+
+    #[test]
+    fn channels_saved_before_images_could_be_turned_off_keep_them_on() {
+        let channel: ChannelSchedule = serde_json::from_str(r#"{"id":"x_profile","scheduledDate":null}"#).unwrap();
+        assert!(channel.with_image);
     }
 
     #[test]

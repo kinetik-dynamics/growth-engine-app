@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, errorMessage, type ComposerChannel, type Idea, type Session } from "../api";
+import { api, errorMessage, type ChannelSchedule, type ComposerChannel, type Idea, type IdeaEdit, type Session } from "../api";
 import { CONNECTIONS_PATH, DEFAULT_POST_TIME, addDays, localDateFromToday } from "../publish";
 import { plannedChannel } from "../channels";
 import Icon from "../components/Icon.vue";
 import ChannelAvatar from "../components/ChannelAvatar.vue";
 import SectionCard from "../components/SectionCard.vue";
 import ChannelPicker from "../components/ChannelPicker.vue";
-import FormatToolbar from "../components/FormatToolbar.vue";
+import PostEditModal, { type PostEdit } from "../components/PostEditModal.vue";
 
 const props = defineProps<{ ideas: Idea[]; session: Session }>();
 const emit = defineEmits<{ close: [published: boolean]; saved: [idea: Idea] }>();
@@ -24,6 +24,11 @@ const edited = ref<string[]>([]);
 const channels = ref<ComposerChannel[]>([]);
 /** Idea id → the channels that idea goes out on. Each row picks its own. */
 const rowChannels = reactive<Record<string, string[]>>({});
+/** Idea id → its channels whose post goes out as text only. */
+const rowImageOff = reactive<Record<string, string[]>>({});
+/** Idea id → its cover image, for the row's thumbnail. */
+const covers = reactive<Record<string, string | null>>({});
+const patterns = ref<string[]>([]);
 const loading = ref(true);
 const busy = ref<"" | "saving" | "sending">("");
 const errors = ref<string[]>([]);
@@ -41,12 +46,32 @@ function spread() {
 spread();
 
 const editingId = ref<string | null>(null);
-const editingText = ref("");
-const editTextarea = ref<HTMLTextAreaElement | null>(null);
 const editingItem = computed(() => items.value.find((item) => item.idea.id === editingId.value) ?? null);
+const editingIndex = computed(() => items.value.findIndex((item) => item.idea.id === editingId.value));
 
 function channelsOf(id: string): string[] {
   return rowChannels[id] ?? [];
+}
+
+function channelsFor(id: string): ComposerChannel[] {
+  return channels.value.filter((channel) => channelsOf(id).includes(channel.id));
+}
+
+function imageOffOf(id: string): string[] {
+  return rowImageOff[id] ?? [];
+}
+
+/** Which of the row's picked channels differ from the plain cover image. */
+function imageNotes(idea: Idea): string[] {
+  const names = (ids: string[]) => ids.map((id) => channels.value.find((c) => c.id === id)?.name ?? id).join(", ");
+  const picked = channelsOf(idea.id);
+  const off = picked.filter((id) => imageOffOf(idea.id).includes(id));
+  const own = picked.filter((id) => idea.channelImages[id] && !off.includes(id));
+  return [off.length ? `No image on ${names(off)}` : "", own.length ? `Own image on ${names(own)}` : ""].filter(Boolean);
+}
+
+async function loadCover(idea: Idea) {
+  covers[idea.id] = idea.imageFile ? await api.ideaImage(idea.id).catch(() => null) : null;
 }
 
 /** Channels picked on at least one row. */
@@ -77,7 +102,11 @@ function defaultChannels(idea: Idea): string[] {
   return target ? [target.id] : [];
 }
 
+for (const { idea } of items.value) rowImageOff[idea.id] = idea.publishChannels.filter((c) => !c.withImage).map((c) => c.id);
+
 onMounted(async () => {
+  api.listPatterns().then((names) => (patterns.value = names)).catch(() => {});
+  items.value.forEach(({ idea }) => loadCover(idea));
   try {
     channels.value = (await api.listChannels()).channels;
     for (const { idea } of items.value) rowChannels[idea.id] = defaultChannels(idea);
@@ -107,26 +136,36 @@ function removeItem(id: string) {
   items.value = items.value.filter((item) => item.idea.id !== id);
 }
 
-function openEditor(id: string, text: string) {
-  editingId.value = id;
-  editingText.value = text;
+/** Keeps a row in step with its saved idea. */
+function onIdeaSaved(saved: Idea) {
+  const item = items.value.find((item) => item.idea.id === saved.id);
+  if (item) {
+    const imageChanged = item.idea.imageFile !== saved.imageFile;
+    item.idea = saved;
+    if (imageChanged) loadCover(saved);
+  }
+  emit("saved", saved);
 }
 
-function saveEditedText() {
-  const id = editingId.value;
-  if (!id || !editingText.value.trim()) return;
-  items.value = items.value.map((item) => (item.idea.id === id ? { ...item, text: editingText.value } : item));
-  if (!edited.value.includes(id)) edited.value.push(id);
-  editingId.value = null;
+function stepEditor(by: 1 | -1) {
+  editingId.value = items.value[editingIndex.value + by]?.idea.id ?? null;
 }
 
-/** Saves every idea's text and its channels and time in the app. */
-async function saveAll() {
-  for (const { idea, text } of items.value) {
-    const schedule = schedules[idea.id];
-    const picked = channelsOf(idea.id);
-    const first = channels.value.find((c) => c.id === picked[0]);
-    const saved = await api.updateIdea({
+/** The channels a row is saved with, all at the row's own date and time. */
+function pickedChannels(ideaId: string): ChannelSchedule[] {
+  const schedule = schedules[ideaId];
+  return channelsOf(ideaId).map((id) => ({
+    id,
+    scheduledDate: schedule.date || null,
+    scheduledTime: schedule.time || null,
+    withImage: !imageOffOf(ideaId).includes(id),
+  }));
+}
+
+/** The planned channel (channelId) stays as it is; the picked ones live in publishChannels. */
+async function saveIdea(idea: Idea, changes: Partial<IdeaEdit>) {
+  onIdeaSaved(
+    await api.updateIdea({
       id: idea.id,
       title: idea.title,
       shortNotes: idea.shortNotes,
@@ -134,13 +173,36 @@ async function saveAll() {
       targetKeyword: idea.targetKeyword,
       pattern: idea.pattern,
       tag: idea.tag,
-      channelId: first?.id ?? idea.channelId,
-      channelName: first?.name ?? idea.channelName,
-      suggestedDraft: text,
+      channelId: idea.channelId,
+      channelName: idea.channelName,
+      suggestedDraft: idea.suggestedDraft,
       imagePrompt: idea.imagePrompt,
-      publishChannels: picked.map((id) => ({ id, scheduledDate: schedule.date || null, scheduledTime: schedule.time || null })),
-    });
-    emit("saved", saved);
+      publishChannels: idea.publishChannels,
+      ...changes,
+    }),
+  );
+}
+
+/** Saves the edit modal's post right away, so leaving this page doesn't lose it. */
+async function saveEdit(edit: PostEdit) {
+  const item = editingItem.value;
+  if (!item) return;
+  const { idea } = item;
+  // A channel that already had its own time keeps it until the whole page is saved.
+  const publishChannels = pickedChannels(idea.id).map((picked) => {
+    const known = idea.publishChannels.find((channel) => channel.id === picked.id);
+    return { ...(known ?? picked), withImage: !edit.imageOff.includes(picked.id) };
+  });
+  await saveIdea(idea, { title: edit.title, pattern: edit.pattern, imagePrompt: edit.imagePrompt, suggestedDraft: edit.text, publishChannels });
+  item.text = edit.text;
+  rowImageOff[idea.id] = edit.imageOff;
+  if (!edited.value.includes(idea.id)) edited.value.push(idea.id);
+}
+
+/** Saves every idea's text and its channels and time in the app. */
+async function saveAll() {
+  for (const { idea, text } of items.value) {
+    await saveIdea(idea, { suggestedDraft: text, publishChannels: pickedChannels(idea.id) });
   }
 }
 
@@ -166,7 +228,7 @@ async function submit(action: "saving" | "sending") {
           channels: channelsOf(item.idea.id),
         })),
       );
-      published.forEach((idea) => emit("saved", idea));
+      published.forEach(onIdeaSaved);
       emit("close", true);
     } else {
       emit("close", false);
@@ -252,7 +314,7 @@ function openConnections() {
             </div>
           </SectionCard>
 
-          <SectionCard icon="penLine" :title="`Ideas (${items.length})`" hint="Each idea is published with its own draft text.">
+          <SectionCard icon="penLine" :title="`Ideas (${items.length})`" hint="Each idea goes out with its own text and image. Open one to edit it.">
             <div v-if="!items.length" class="cp-empty">
               <p class="cp-empty-title">No ideas left to publish</p>
               <button class="wp-link" @click="emit('close', false)">Back to Ideas</button>
@@ -260,17 +322,24 @@ function openConnections() {
             <ul v-else class="bk-list">
               <li v-for="(item, index) in items" :key="item.idea.id" class="bk-item">
                 <span class="bk-num">{{ index + 1 }}</span>
+                <button type="button" class="bk-thumb" :disabled="!channels.length" :title="covers[item.idea.id] ? 'Edit post and image' : 'Add an image'" @click="editingId = item.idea.id">
+                  <img v-if="covers[item.idea.id]" :src="covers[item.idea.id]!" alt="Cover image" />
+                  <template v-else><Icon name="image" :size="16" /><span>Add image</span></template>
+                </button>
                 <div class="bk-text">
                   <div class="bk-title-row">
-                    <h3>{{ item.idea.title }}</h3>
+                    <h3>
+                      <button type="button" class="bk-title" title="Edit post" :disabled="!channels.length" @click="editingId = item.idea.id">{{ item.idea.title }}</button>
+                    </h3>
                     <span v-if="item.idea.publishedAt" class="iv-badge iv-badge-sent">Already sent</span>
                     <span v-else-if="item.idea.publishChannels.length" class="iv-badge iv-badge-draft">Draft</span>
                   </div>
                   <p>{{ item.text }}</p>
                   <div class="bk-meta">
                     <span v-if="item.idea.pattern">{{ item.idea.pattern }}</span>
-                    <button class="wp-link" @click="openEditor(item.idea.id, item.text)">Edit text</button>
+                    <button class="wp-link" :disabled="!channels.length" @click="editingId = item.idea.id">Edit post</button>
                     <span v-if="edited.includes(item.idea.id)" class="bk-edited">Edited</span>
+                    <span v-for="note in imageNotes(item.idea)" :key="note">{{ note }}</span>
                   </div>
                   <div v-if="channels.length" class="bk-channels" role="group" :aria-label="`Channels for ${item.idea.title}`">
                     <button
@@ -305,26 +374,21 @@ function openConnections() {
       </main>
     </div>
 
-    <div v-if="editingItem" class="pd" role="dialog" aria-modal="true" aria-label="Edit post text" style="justify-content: center; align-items: center">
-      <div class="pd-backdrop" @click="editingId = null"></div>
-      <div class="bk-modal">
-        <div class="bk-modal-head">
-          <div style="min-width: 0">
-            <h2>Edit post text</h2>
-            <p>{{ editingItem.idea.title }}</p>
-          </div>
-          <button class="pd-close" aria-label="Close" @click="editingId = null"><Icon name="x" /></button>
-        </div>
-        <FormatToolbar v-model:text="editingText" :textarea="editTextarea" />
-        <textarea ref="editTextarea" v-model="editingText" rows="14" class="wp-editor" aria-label="Post text"></textarea>
-        <div class="bk-modal-foot">
-          <span class="wp-chars">{{ editingText.length.toLocaleString() }} chars</span>
-          <div class="wp-actions">
-            <button class="wp-btn" @click="editingId = null">Cancel</button>
-            <button class="wp-btn wp-btn-primary" :disabled="!editingText.trim()" @click="saveEditedText">Save text</button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <PostEditModal
+      v-if="editingItem"
+      :key="editingItem.idea.id"
+      :idea="editingItem.idea"
+      :text="editingItem.text"
+      :image-off="imageOffOf(editingItem.idea.id)"
+      :channels="channelsFor(editingItem.idea.id)"
+      :patterns="patterns"
+      :when="`${schedules[editingItem.idea.id].date} · ${schedules[editingItem.idea.id].time}`"
+      :position="editingIndex + 1"
+      :total="items.length"
+      :save="saveEdit"
+      @close="editingId = null"
+      @step="stepEditor"
+      @saved="onIdeaSaved"
+    />
   </div>
 </template>

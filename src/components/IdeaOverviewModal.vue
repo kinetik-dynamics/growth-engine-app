@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { api, errorMessage, type Idea } from "../api";
+import type { Idea } from "../api";
 import { plannedChannel } from "../channels";
+import { useIdeaImages } from "../ideaImages";
 import { formatPostPreviewHtml } from "../textFormatter";
+import CoverImageEditor from "./CoverImageEditor.vue";
 import Icon from "./Icon.vue";
 import PlatformIcon from "./PlatformIcon.vue";
 import PostAnalytics from "./PostAnalytics.vue";
@@ -17,13 +19,7 @@ watch(
   (idea) => (current.value = idea),
 );
 
-const coverImage = ref<string | null>(null);
-const imageBusy = ref<"" | "uploading" | "generating" | "removing">("");
-const imageError = ref("");
-const imageApiReady = ref(false);
-const promptCopied = ref(false);
-const fileInput = ref<HTMLInputElement | null>(null);
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const images = useIdeaImages(current, (idea) => emit("saved", idea));
 
 const planned = computed(() => plannedChannel(current.value));
 const content = computed(() => current.value.suggestedDraft.trim());
@@ -44,70 +40,9 @@ const details = computed(() =>
   ].filter((fact) => fact.value),
 );
 
-async function loadCoverImage() {
-  coverImage.value = current.value.imageFile ? await api.ideaImage(current.value.id) : null;
-}
-
-function pickImage() {
-  imageError.value = "";
-  fileInput.value?.click();
-}
-
-function readAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject("The image couldn't be read.");
-    reader.readAsDataURL(file);
-  });
-}
-
-async function imageAction(kind: "uploading" | "generating" | "removing", action: () => Promise<Idea>) {
-  imageError.value = "";
-  imageBusy.value = kind;
-  try {
-    current.value = await action();
-    emit("saved", current.value);
-    await loadCoverImage();
-  } catch (caught) {
-    imageError.value = errorMessage(caught);
-  } finally {
-    imageBusy.value = "";
-  }
-}
-
-async function onImagePicked(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file) return;
-  if (!file.type.startsWith("image/")) {
-    imageError.value = "Pick a PNG, JPG, WebP or GIF image.";
-    return;
-  }
-  if (file.size > MAX_IMAGE_BYTES) {
-    imageError.value = "The image is larger than 8 MB. Pick a smaller one.";
-    return;
-  }
-  await imageAction("uploading", async () => api.setIdeaImage(current.value.id, await readAsDataUrl(file)));
-}
-
-const generateImage = () => imageAction("generating", () => api.generateIdeaImage(current.value.id, imagePrompt.value || null));
-const removeImage = () => imageAction("removing", () => api.removeIdeaImage(current.value.id));
-
-async function copyPrompt() {
-  try {
-    await navigator.clipboard.writeText(imagePrompt.value);
-    promptCopied.value = true;
-    window.setTimeout(() => (promptCopied.value = false), 1500);
-  } catch {
-    imageError.value = "Couldn't copy. Select the prompt and copy it by hand.";
-  }
-}
-
 /** A busy image upload keeps the modal open, so its result isn't lost. */
 function close() {
-  if (imageBusy.value === "") emit("close");
+  if (images.busy === "") emit("close");
 }
 
 function onKey(event: KeyboardEvent) {
@@ -116,8 +51,7 @@ function onKey(event: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener("keydown", onKey);
-  loadCoverImage().catch((caught) => (imageError.value = errorMessage(caught)));
-  api.getImageApi().then((status) => (imageApiReady.value = status.configured)).catch(() => {});
+  images.load();
 });
 onUnmounted(() => window.removeEventListener("keydown", onKey));
 </script>
@@ -139,7 +73,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
           </div>
           <h2>{{ current.title }}</h2>
         </div>
-        <button class="pd-close" title="Close" aria-label="Close" :disabled="imageBusy !== ''" @click="close"><Icon name="x" /></button>
+        <button class="pd-close" title="Close" aria-label="Close" :disabled="images.busy !== ''" @click="close"><Icon name="x" /></button>
       </div>
 
       <div class="io-body">
@@ -169,68 +103,13 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
 
         <section>
           <div class="pd-label">Cover image</div>
-          <input
-            ref="fileInput"
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            class="ci-file"
-            tabindex="-1"
-            aria-hidden="true"
-            @change="onImagePicked"
-          />
-          <div class="ci">
-            <div v-if="coverImage" class="ci-preview" :class="{ busy: imageBusy !== '' }">
-              <img :src="coverImage" alt="Cover image" />
-            </div>
-            <button v-else type="button" class="ci-empty" :disabled="imageBusy !== ''" @click="pickImage">
-              <span v-if="imageBusy" class="spinner"></span>
-              <Icon v-else name="image" :size="28" />
-              <b>{{ imageBusy === "generating" ? "Drawing the image…" : imageBusy === "uploading" ? "Uploading…" : "No cover image yet" }}</b>
-              <span>Copy the prompt below, make the image in any tool, then upload it here.</span>
-            </button>
-
-            <div class="ci-actions">
-              <button type="button" class="wp-btn" :disabled="imageBusy !== ''" @click="pickImage">
-                <Icon name="upload" :size="14" /> {{ coverImage ? "Replace image" : "Upload image" }}
-              </button>
-              <button
-                v-if="imageApiReady"
-                type="button"
-                class="wp-btn"
-                :disabled="imageBusy !== '' || !imagePrompt"
-                :title="!imagePrompt ? 'Write an image prompt on the Write post page first' : 'Draw a new image from the prompt'"
-                @click="generateImage"
-              >
-                <span v-if="imageBusy === 'generating'" class="spinner" style="width: 13px; height: 13px; border-width: 1.5px"></span>
-                <Icon v-else name="sparkles" :size="14" />
-                {{ imageBusy === "generating" ? "Generating…" : coverImage ? "Regenerate" : "Generate" }}
-              </button>
-              <button v-if="coverImage" type="button" class="wp-btn wp-btn-danger-ghost" :disabled="imageBusy !== ''" @click="removeImage">
-                <Icon name="trash" :size="14" /> Remove
-              </button>
-            </div>
-
-            <div v-if="imageError" class="wp-alert wp-alert-error" role="alert">
-              <Icon name="alertCircle" :size="16" /> <span>{{ imageError }}</span>
-            </div>
-
-            <div class="wp-field">
-              <span class="ci-prompt-label">
-                Image prompt
-                <button type="button" class="wp-link" :disabled="!imagePrompt" @click="copyPrompt">
-                  <Icon :name="promptCopied ? 'check' : 'copy'" :size="12" /> {{ promptCopied ? "Copied" : "Copy" }}
-                </button>
-              </span>
-              <p v-if="imagePrompt" class="io-prompt">{{ imagePrompt }}</p>
-              <p v-else class="wp-muted">No image prompt yet. Add one on the Write post page.</p>
-            </div>
-          </div>
+          <CoverImageEditor :prompt="imagePrompt" :images="images" readonly-prompt />
         </section>
       </div>
 
       <div class="pd-foot">
-        <button class="pd-btn" :disabled="imageBusy !== ''" @click="close">Close</button>
-        <button class="pd-btn pd-btn-primary" :disabled="imageBusy !== ''" @click="emit('write')">
+        <button class="pd-btn" :disabled="images.busy !== ''" @click="close">Close</button>
+        <button class="pd-btn pd-btn-primary" :disabled="images.busy !== ''" @click="emit('write')">
           {{ actionLabel }} <Icon name="arrowRight" :size="12" />
         </button>
       </div>
