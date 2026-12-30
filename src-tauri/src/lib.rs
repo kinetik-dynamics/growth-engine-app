@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use store::{Config, Session};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// How long a weekly plan may take before the CLI is stopped.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(600);
@@ -418,10 +418,18 @@ fn remove_idea_image(app: AppHandle, id: String) -> Result<Idea, String> {
     attach_image(&app, &id, None, None)
 }
 
-/// A channel's own image as a data URL, if it has one.
+/// A channel's own image as a data URL, if it has one. A video is too large
+/// for that: it comes as its path, which the UI may load from then on.
 #[tauri::command]
 fn channel_image(app: AppHandle, id: String, channel_id: String) -> Result<Option<String>, String> {
     match db::get_idea(&store::database(&app)?, &id)?.channel_images.get(&channel_id) {
+        Some(file) if image::is_video(file) => {
+            let Some(path) = store::image_path(&app, file)? else {
+                return Ok(None);
+            };
+            app.asset_protocol_scope().allow_file(&path).map_err(|e| e.to_string())?;
+            Ok(Some(path.display().to_string()))
+        }
         Some(file) => store::read_image(&app, file),
         None => Ok(None),
     }
@@ -436,6 +444,10 @@ fn attach_channel_image(
     design: Option<&Value>,
 ) -> Result<Idea, String> {
     let file = picture.map(|picture| store::save_image(app, id, picture, now_ms())).transpose()?;
+    use_channel_file(app, id, channel_id, file, design)
+}
+
+fn use_channel_file(app: &AppHandle, id: &str, channel_id: &str, file: Option<String>, design: Option<&Value>) -> Result<Idea, String> {
     let (idea, previous) = db::set_channel_image(&store::database(app)?, id, channel_id, file.as_deref(), design)?;
     if let Some(previous) = previous.filter(|previous| Some(previous) != file.as_ref()) {
         store::delete_image(app, &previous);
@@ -450,19 +462,37 @@ fn set_channel_image(app: AppHandle, id: String, channel_id: String, data_url: S
     attach_channel_image(&app, &id, &channel_id, Some(&picture), None)
 }
 
+/// Lets the user pick an MP4 for a story or reel; `None` when cancelled.
+#[tauri::command]
+async fn pick_channel_video(app: AppHandle, id: String, channel_id: String) -> Result<Option<Idea>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    if !image::takes_video(&channel_id) {
+        return Err("Only a Facebook story or reel can have a video.".into());
+    }
+    let Some(picked) = app.dialog().file().set_title("Pick a vertical video").add_filter("MP4 video", &["mp4"]).blocking_pick_file() else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    let file = store::copy_video(&app, &id, &path, now_ms())?;
+    use_channel_file(&app, &id, &channel_id, Some(file), None).map(Some)
+}
+
 #[tauri::command]
 fn remove_channel_image(app: AppHandle, id: String, channel_id: String) -> Result<Idea, String> {
     attach_channel_image(&app, &id, &channel_id, None, None)
 }
 
 /// Saves an image drawn from a template, as the cover or as one channel's
-/// own image, with its design so it can be edited again.
+/// own image or video, with its design so it can be edited again.
 #[tauri::command]
 fn set_designed_image(app: AppHandle, id: String, channel_id: Option<String>, data_url: String, design: Value) -> Result<Idea, String> {
-    let picture = image::from_data_url(&data_url)?;
     match channel_id {
-        Some(channel_id) => attach_channel_image(&app, &id, &channel_id, Some(&picture), Some(&design)),
-        None => attach_image(&app, &id, Some(&picture), Some(&design)),
+        Some(channel_id) => {
+            let media = image::from_data_url_for(&channel_id, &data_url)?;
+            attach_channel_image(&app, &id, &channel_id, Some(&media), Some(&design))
+        }
+        None => attach_image(&app, &id, Some(&image::from_data_url(&data_url)?), Some(&design)),
     }
 }
 
@@ -607,9 +637,15 @@ async fn upload_idea(app: &AppHandle, config: &Config, id: &str) -> Result<Idea,
     };
     // Read before anything is sent, so an unreadable file stops the send.
     let mut channel_images = Vec::new();
+    let mut channel_videos = Vec::new();
     for channel in &idea.publish_channels {
         if let Some(file) = idea.channel_images.get(&channel.id) {
-            if let Some(image) = store::read_image(app, file)? {
+            if image::is_video(file) {
+                if let Some(path) = store::image_path(app, file)? {
+                    let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read the video: {e}"))?;
+                    channel_videos.push((channel.id.clone(), bytes));
+                }
+            } else if let Some(image) = store::read_image(app, file)? {
                 channel_images.push((channel.id.clone(), image));
             }
         }
@@ -617,7 +653,7 @@ async fn upload_idea(app: &AppHandle, config: &Config, id: &str) -> Result<Idea,
 
     let body = serde_json::json!({
         "image": image,
-        "image_channels": channel_images.iter().map(|(channel, _)| channel).collect::<Vec<_>>(),
+        "image_channels": channel_images.iter().map(|(channel, _)| channel).chain(channel_videos.iter().map(|(channel, _)| channel)).collect::<Vec<_>>(),
         "external_id": idea.id,
         "offer_id": idea.offer_id,
         "title": idea.title,
@@ -646,6 +682,12 @@ async fn upload_idea(app: &AppHandle, config: &Config, id: &str) -> Result<Idea,
     if picks_images && response["channelImages"] != true {
         return Err("The main site can't set images per channel yet. Update it, or turn the image on and use the cover for every channel.".into());
     }
+    if !channel_videos.is_empty() && response["channelVideos"] != true {
+        return Err("The main site can't take videos yet. Update it, or take the video off this post.".into());
+    }
+    for (channel, bytes) in &channel_videos {
+        upload_video(config, remote_id_of(&sent)?, channel, bytes).await?;
+    }
     if !channel_images.is_empty() {
         let path = format!("/api/ideas/{}/channel-images", remote_id_of(&sent)?);
         for (channel, image) in &channel_images {
@@ -654,6 +696,36 @@ async fn upload_idea(app: &AppHandle, config: &Config, id: &str) -> Result<Idea,
         }
     }
     Ok(sent)
+}
+
+/// Sends a video in parts, so its size isn't bound by the server's upload
+/// limit. The first part is small: a video the site already has ends there.
+async fn upload_video(config: &Config, remote_id: i64, channel: &str, bytes: &[u8]) -> Result<(), String> {
+    use base64::Engine;
+    use sha1::{Digest, Sha1};
+    const FIRST_PART: usize = 64 * 1024;
+    const PART: usize = 3 * 1024 * 1024;
+
+    let hash: String = Sha1::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    let path = format!("/api/ideas/{remote_id}/channel-videos");
+    let mut offset = 0;
+    // Twice the parts it takes: room for some to be sent again, but no endless loop.
+    for _ in 0..(bytes.len() / PART + 2) * 2 {
+        let end = bytes.len().min(offset + if offset == 0 { FIRST_PART } else { PART });
+        let body = serde_json::json!({
+            "channel": channel,
+            "hash": hash,
+            "size": bytes.len(),
+            "offset": offset,
+            "data": base64::engine::general_purpose::STANDARD.encode(&bytes[offset..end]),
+        });
+        let answer = api::post_slow(&config.session.base_url, &config.token, &path, &body, 120).await?;
+        if answer["saved"] == true {
+            return Ok(());
+        }
+        offset = answer["received"].as_u64().map(|received| received as usize).filter(|received| *received < bytes.len()).unwrap_or(0);
+    }
+    Err("The video couldn't be sent to the main site. Try again.".into())
 }
 
 fn non_empty(value: &str) -> Option<String> {
@@ -2589,6 +2661,7 @@ pub fn run() {
             generate_idea_image,
             channel_image,
             set_channel_image,
+            pick_channel_video,
             remove_channel_image,
             set_designed_image,
             list_cover_templates,

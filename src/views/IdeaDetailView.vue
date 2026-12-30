@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage, type ComposerChannel, type Idea, type IdeaEdit, type RemoteComposer, type Session } from "../api";
 import { CONNECTIONS_PATH, DEFAULT_POST_TIME, localDateFromToday } from "../publish";
+import { missingMedia } from "../formats";
 import { useIdeaImages } from "../ideaImages";
 import type { FormatMode } from "../textFormatter";
 import Icon from "../components/Icon.vue";
@@ -228,6 +229,7 @@ function check(forPublish: boolean): boolean {
     if (selectedChannels.value.some((channel) => !scheduleFor(channel.id).date || !scheduleFor(channel.id).time)) {
       problems.push("Set a date and time for every channel before sending.");
     }
+    problems.push(...missingMedia(current.value, selectedIds.value));
   }
   errors.value = problems;
   return problems.length === 0;

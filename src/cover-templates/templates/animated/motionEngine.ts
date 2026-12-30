@@ -191,7 +191,7 @@ export interface StageTransform {
 
 export function getStageMetrics(width: number, height: number, format: TemplateFormat): StageTransform {
   const isWide = format === 'landscape' || format === 'blog';
-  const isTall = format === 'portrait';
+  const isTall = format === 'portrait' || format === 'vertical';
   const scale = Math.min(width / 1000, height / 1000);
   return {
     cx: width * 0.5,
@@ -200,7 +200,7 @@ export function getStageMetrics(width: number, height: number, format: TemplateF
     isWide,
     isTall,
     padX: format === 'blog' ? 78 : isWide ? 56 : 58,
-    padY: format === 'blog' ? 54 : isWide ? 38 : isTall ? 68 : 54,
+    padY: format === 'vertical' ? 260 : format === 'blog' ? 54 : isWide ? 38 : isTall ? 68 : 54,
   };
 }
 

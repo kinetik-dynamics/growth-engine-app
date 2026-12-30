@@ -6,7 +6,7 @@ export function isWideFormat(format: TemplateFormat): boolean {
 }
 
 export function isTallFormat(format: TemplateFormat): boolean {
-  return format === 'portrait';
+  return format === 'portrait' || format === 'vertical';
 }
 
 export function clampTextStyle(lines: number): React.CSSProperties {

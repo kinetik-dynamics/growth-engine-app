@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage, type ChannelSchedule, type ComposerChannel, type Idea, type IdeaEdit, type Session } from "../api";
 import { CONNECTIONS_PATH, DEFAULT_POST_TIME, addDays, localDateFromToday } from "../publish";
 import { plannedChannel } from "../channels";
+import { isVideo, missingMedia } from "../formats";
 import Icon from "../components/Icon.vue";
 import ChannelAvatar from "../components/ChannelAvatar.vue";
 import SectionCard from "../components/SectionCard.vue";
@@ -69,7 +70,13 @@ function imageNotes(idea: Idea): string[] {
   const picked = channelsOf(idea.id);
   const off = picked.filter((id) => imageOffOf(idea.id).includes(id));
   const own = picked.filter((id) => idea.channelImages[id] && !off.includes(id));
-  return [off.length ? `No image on ${names(off)}` : "", own.length ? `Own image on ${names(own)}` : ""].filter(Boolean);
+  const videos = own.filter((id) => isVideo(idea.channelImages[id]));
+  const images = own.filter((id) => !videos.includes(id));
+  return [
+    off.length ? `No image on ${names(off)}` : "",
+    images.length ? `Own image on ${names(images)}` : "",
+    videos.length ? `Own video on ${names(videos)}` : "",
+  ].filter(Boolean);
 }
 
 async function loadCover(idea: Idea) {
@@ -223,6 +230,10 @@ async function submit(action: "saving" | "sending") {
     errors.value = ["Pick at least one channel for every idea before sending, or leave that idea out."];
     return;
   }
+  if (action === "sending") {
+    errors.value = items.value.flatMap(({ idea }) => missingMedia(idea, channelsOf(idea.id)).map((problem) => `“${idea.title}”: ${problem} Open the post to add it.`));
+    if (errors.value.length) return;
+  }
   busy.value = action;
   try {
     await saveAll();
@@ -350,6 +361,7 @@ function openConnections() {
                     <button class="wp-link" :disabled="!channels.length" @click="editingId = item.idea.id">Edit post</button>
                     <span v-if="edited.includes(item.idea.id)" class="bk-edited">Edited</span>
                     <span v-for="note in imageNotes(item.idea)" :key="note">{{ note }}</span>
+                    <button v-for="problem in missingMedia(item.idea, channelsOf(item.idea.id))" :key="problem" class="wp-link bk-problem" @click="editingId = item.idea.id">{{ problem }}</button>
                   </div>
                   <div v-if="channels.length" class="bk-channels" role="group" :aria-label="`Channels for ${item.idea.title}`">
                     <button

@@ -1,6 +1,7 @@
 import { computed, reactive, ref, type Ref } from "vue";
 import { api, errorMessage, type Idea } from "./api";
 import { isCoverDesign, type CoverDesign } from "./coverDesign";
+import { formatOf } from "./formats";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
@@ -19,7 +20,7 @@ function readAsDataUrl(file: File): Promise<string> {
  */
 export function useIdeaImages(idea: Ref<Idea>, onSaved: (idea: Idea) => void) {
   const cover = ref<string | null>(null);
-  /** Channel id → that channel's own image, shown there instead of the cover. */
+  /** Channel id → that channel's own image or video, shown there instead of the cover. */
   const own = ref<Record<string, string>>({});
   const busy = ref<"" | "uploading" | "generating" | "removing">("");
   const error = ref("");
@@ -73,6 +74,9 @@ export function useIdeaImages(idea: Ref<Idea>, onSaved: (idea: Idea) => void) {
     });
   }
 
+  const pickVideo = (channelId: string) =>
+    run("uploading", loadOwn, async () => (await api.pickChannelVideo(idea.value.id, channelId)) ?? idea.value);
+
   /** `before` runs first, to save the prompt so the image and its prompt stay together. */
   const generate = (prompt: string, before?: () => Promise<void>) =>
     run("generating", loadCover, async () => {
@@ -97,10 +101,10 @@ export function useIdeaImages(idea: Ref<Idea>, onSaved: (idea: Idea) => void) {
     return isCoverDesign(design) ? design : null;
   };
 
-  /** The image a channel's post goes out with while its image is on. */
-  const imageFor = (channelId: string): string | null => own.value[channelId] ?? cover.value;
+  /** What a channel's post goes out with while its image is on. A cover is never a video, so a reel can't use it. */
+  const imageFor = (channelId: string): string | null => own.value[channelId] ?? (formatOf(channelId) === "reel" ? null : cover.value);
 
-  return reactive({ cover, own, busy, error, apiReady, load, upload, generate, removeCover, removeOwn, imageFor, ideaId, applyDesign, designFor });
+  return reactive({ cover, own, busy, error, apiReady, load, upload, pickVideo, generate, removeCover, removeOwn, imageFor, ideaId, applyDesign, designFor });
 }
 
 export type IdeaImages = ReturnType<typeof useIdeaImages>;

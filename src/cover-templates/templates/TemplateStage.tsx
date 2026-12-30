@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FORMAT_SPECS, type TemplateContent, type TemplateDefinition, type TemplateFormat } from './types';
+import { TemplateArt } from './TemplateArt';
 import { AnimatedPosterThumbnail } from '../components/AnimatedTemplatePlayer';
 
 interface TemplateStageProps {
@@ -62,8 +63,6 @@ export const TemplateStage: React.FC<TemplateStageProps> = ({
     return () => io.disconnect();
   }, [fitMode]);
 
-  const Component = template.component;
-
   if (fitMode === 'contain') {
     const renderedW = Math.round(spec.width * scale);
     const renderedH = Math.round(spec.height * scale);
@@ -100,7 +99,7 @@ export const TemplateStage: React.FC<TemplateStageProps> = ({
                 left: 0,
               }}
             >
-              {near && <Component format={format} width={spec.width} height={spec.height} content={content} />}
+              {near && <TemplateArt template={template} format={format} content={content} />}
             </div>
           )}
         </div>
@@ -128,7 +127,7 @@ export const TemplateStage: React.FC<TemplateStageProps> = ({
           pointerEvents: 'none',
         }}
       >
-        {near && <Component format={format} width={spec.width} height={spec.height} content={content} />}
+        {near && <TemplateArt template={template} format={format} content={content} />}
       </div>
     </div>
   );

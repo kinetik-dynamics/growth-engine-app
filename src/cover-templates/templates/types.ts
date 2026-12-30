@@ -1,6 +1,6 @@
 import type React from 'react';
 
-export type TemplateFormat = 'square' | 'portrait' | 'landscape' | 'blog';
+export type TemplateFormat = 'square' | 'portrait' | 'landscape' | 'blog' | 'vertical';
 
 export type TemplateKind = 'static' | 'animated';
 
@@ -81,9 +81,18 @@ export const FORMAT_SPECS: Record<TemplateFormat, FormatSpec> = {
     height: 900,
     usage: 'Article & Editorial Cover',
   },
+  vertical: {
+    id: 'vertical',
+    label: 'Story & Reel',
+    shortLabel: 'Vertical',
+    ratioLabel: '9:16',
+    width: 1080,
+    height: 1920,
+    usage: 'Facebook Story & Reel',
+  },
 };
 
-export const FORMAT_ORDER: TemplateFormat[] = ['square', 'portrait', 'landscape', 'blog'];
+export const FORMAT_ORDER: TemplateFormat[] = ['square', 'portrait', 'landscape', 'blog', 'vertical'];
 
 export type TemplateCategory =
   | 'Photography-based'

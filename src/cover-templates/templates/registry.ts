@@ -33,7 +33,7 @@ import type { TemplateDefinition } from './types';
  * the Gallery, Preview Modal, Customizer, Publish Picker, and PNG/MP4/GIF Export Engines
  * read directly from this registry without any editor-code changes.
  */
-export const TEMPLATE_REGISTRY: TemplateDefinition[] = [
+const TEMPLATES: TemplateDefinition[] = [
   ...PHOTOGRAPHY_TEMPLATES,       // 8
   ...EDITORIAL_TEMPLATES,         // 5
   ...ILLUSTRATION_TEMPLATES,      // 8
@@ -62,6 +62,36 @@ export const TEMPLATE_REGISTRY: TemplateDefinition[] = [
   ...ATELIER_BATCH_1,             // +10 static (176-185)
   ...ABSTRACT_BATCH_1,            // +5 premium abstract pilot (226-230)
 ]; // Total: 190 (165 Static + 25 Animated)
+
+/** Cut to 9:16 their artwork loses its point, or their texts have no room below the name Facebook puts over a story. */
+const NOT_VERTICAL = [
+  'photo-polaroid-story',
+  'editorial-newspaper',
+  'illus-comic-strip',
+  'exp-film-contact-sheet',
+  'exp-construction-progress',
+  'exp-construction-materials',
+  'exp-productivity-theatre',
+  'exp-pop-art-graphic',
+  'exp-airport-signage',
+  'exp-limited-edition',
+  'story-111-day-in-the-life',
+  'story-121-mess-to-masterpiece',
+  'story-122-digital-conveyor',
+  'story-124-seed-to-forest',
+  'story-130-manual-to-mechanical',
+  'story-135-drawing-to-skyline',
+  'story-143-origami-business',
+  'story-145-felt-and-fabric',
+  'story-147-pixel-art-narrative',
+  'story-150-illustrated-dreamscape',
+  'anim-164-typographic-dominoes',
+];
+
+/** The designs fill whatever size they get, so all others also work as a story or reel. */
+export const TEMPLATE_REGISTRY: TemplateDefinition[] = TEMPLATES.map(template =>
+  NOT_VERTICAL.includes(template.id) ? template : { ...template, supportedFormats: [...template.supportedFormats, 'vertical'] }
+);
 
 export const TEMPLATE_BY_ID: Record<string, TemplateDefinition> = Object.fromEntries(
   TEMPLATE_REGISTRY.map(tpl => [tpl.id, tpl])

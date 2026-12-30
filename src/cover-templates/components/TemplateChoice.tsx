@@ -21,6 +21,7 @@ export const TemplateChoice: React.FC<TemplateChoiceProps> = ({ value, platform,
   const library = useLibrary();
   const [picking, setPicking] = useState(false);
   const template = value && getTemplateById(value.templateId);
+  const sizes = template?.supportedFormats.filter(format => format !== 'vertical') ?? []; // covers are never stories
 
   const pick = (picked: TemplateDefinition, format: TemplateFormat, content: TemplateContent) => {
     const outputFormat = picked.animation ? platformSpec(platform).defaultAnimatedFormat : 'png';
@@ -43,9 +44,9 @@ export const TemplateChoice: React.FC<TemplateChoiceProps> = ({ value, platform,
               {template ? 'The sample texts are replaced with texts for each post.' : 'Pick the design all covers are made with.'}
             </p>
           </div>
-          {value && template && template.supportedFormats.length > 1 && (
+          {value && template && sizes.length > 1 && (
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Size">
-              {template.supportedFormats.map(format => (
+              {sizes.map(format => (
                 <button
                   key={format}
                   type="button"

@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { getTemplateById } from '../templates/registry';
+import { TemplateArt } from '../templates/TemplateArt';
 import { FORMAT_SPECS, type AnimatedOutputFormat, type TemplateContent, type TemplateFormat } from '../templates/types';
 import { exportAnimatedTemplate, type AnimatedExportProgress } from './exportAnimated';
 import { blobToDataUrl } from './files';
@@ -52,7 +53,7 @@ export async function renderCover(design: Drawing, options: RenderOptions = {}):
   document.body.append(stage);
   const root = createRoot(page);
   try {
-    flushSync(() => root.render(createElement(template.component, { format, width, height, content })));
+    flushSync(() => root.render(createElement(TemplateArt, { template, format, content })));
     // A picture that can't load leaves a gap, as it does in the preview.
     await Promise.all([...page.querySelectorAll('img')].map(img => img.decode().catch(() => {})));
     const { css, warmup } = await fontsFor(page);

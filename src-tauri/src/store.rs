@@ -466,10 +466,35 @@ fn images_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// Saves the picture for the idea and returns its file name.
 pub fn save_image(app: &AppHandle, idea_id: &str, picture: &image::Picture, now: u64) -> Result<String, String> {
-    let safe_id: String = idea_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-    let file = format!("{safe_id}-{now}.{}", picture.extension);
+    let file = image_name(idea_id, now, picture.extension);
     fs::write(images_dir(app)?.join(&file), &picture.bytes).map_err(|e| format!("Couldn't save the image: {e}"))?;
     Ok(file)
+}
+
+/// Copies a video the user picked into the images folder and returns its file name.
+pub fn copy_video(app: &AppHandle, idea_id: &str, from: &Path, now: u64) -> Result<String, String> {
+    use std::io::Read;
+    let describe = |e: std::io::Error| format!("Couldn't read the video: {e}");
+    let mut start = Vec::new();
+    let file = fs::File::open(from).map_err(describe)?;
+    let size = file.metadata().map_err(describe)?.len();
+    file.take(16).read_to_end(&mut start).map_err(describe)?;
+    image::check_video(size, &start)?;
+
+    let name = image_name(idea_id, now, "mp4");
+    fs::copy(from, images_dir(app)?.join(&name)).map_err(|e| format!("Couldn't save the video: {e}"))?;
+    Ok(name)
+}
+
+/// Where a saved image or video is, or `None` when the file is gone.
+pub fn image_path(app: &AppHandle, file: &str) -> Result<Option<PathBuf>, String> {
+    let path = images_dir(app)?.join(file);
+    Ok(path.exists().then_some(path))
+}
+
+fn image_name(idea_id: &str, now: u64, extension: &str) -> String {
+    let safe_id: String = idea_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    format!("{safe_id}-{now}.{extension}")
 }
 
 /// The saved image as a data URL, or `None` when the file is gone.

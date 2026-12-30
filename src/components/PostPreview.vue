@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { ComposerChannel } from "../api";
+import { formatOf, isVideo } from "../formats";
 import { formatPostPreviewHtml } from "../textFormatter";
 import ChannelAvatar from "./ChannelAvatar.vue";
 import Icon from "./Icon.vue";
@@ -15,6 +16,7 @@ const props = defineProps<{
 
 const pickedId = ref<string | null>(null);
 const channel = computed(() => props.channels.find((c) => c.id === pickedId.value) ?? props.channels[0] ?? null);
+const format = computed(() => (channel.value ? formatOf(channel.value.id) : "post"));
 const image = computed(() => (channel.value ? props.imageFor(channel.value.id) : null));
 </script>
 
@@ -27,7 +29,23 @@ const image = computed(() => (channel.value ? props.imageFor(channel.value.id) :
       </button>
     </div>
   </div>
-  <div v-if="channel" class="wp-preview-card">
+  <template v-if="channel && format !== 'post'">
+    <div class="wp-preview-tall">
+      <video v-if="isVideo(image)" :key="image!" :src="image!" autoplay loop muted playsinline></video>
+      <img v-else-if="image" :src="image" alt="Story image" />
+      <div v-else class="wp-preview-missing">{{ format === "reel" ? "Add a vertical video to see the reel." : "Add an image or video to see the story." }}</div>
+      <div class="wp-preview-tall-head">
+        <ChannelAvatar :channel="channel" size="sm" />
+        <span>{{ channel.handleOrSub }}</span>
+      </div>
+      <p v-if="format === 'reel' && text.trim()" class="wp-preview-caption">{{ text }}</p>
+    </div>
+    <div class="wp-preview-foot">
+      <span>{{ format === "story" ? "Stories show no text, only the image or video." : "The post becomes the reel's description." }}</span>
+      <span>{{ whenFor(channel.id) }}</span>
+    </div>
+  </template>
+  <div v-else-if="channel" class="wp-preview-card">
     <div class="wp-preview-author">
       <ChannelAvatar :channel="channel" />
       <div style="min-width: 0">

@@ -11,7 +11,7 @@ import {
 } from '../templates/types';
 import { getTemplateById } from '../templates/registry';
 import { TemplateStage } from '../templates/TemplateStage';
-import { platformSpec } from '../channels';
+import { platformSpec, suitsPlatform } from '../channels';
 
 interface TemplatePickerModalProps {
   isOpen: boolean;
@@ -82,8 +82,7 @@ export const TemplatePickerModal: React.FC<TemplatePickerModalProps> = ({
       const kind = t.templateType === 'animated' ? 'animated' : 'static';
       if (typeFilter !== 'all' && kind !== typeFilter) return false;
       // Automatically enforce channel format compatibility unless a specific format is chosen
-      const supportsChannel = t.supportedFormats.some(f => compatibleFormats.includes(f));
-      if (!supportsChannel) return false;
+      if (!suitsPlatform(t, channelSpec)) return false;
       if (formatFilter !== 'channel_compatible' && !t.supportedFormats.includes(formatFilter)) {
         return false;
       }
@@ -104,12 +103,16 @@ export const TemplatePickerModal: React.FC<TemplatePickerModalProps> = ({
       }
       return true;
     });
-  }, [templates, compatibleFormats, typeFilter, formatFilter, favoritesOnly, favorites, category, search]);
+  }, [templates, channelSpec, typeFilter, formatFilter, favoritesOnly, favorites, category, search]);
 
   const filteredSaved = useMemo(() => {
     const q = search.trim().toLowerCase();
     return savedDesigns.filter(d => {
-      if (formatFilter !== 'channel_compatible' && d.format !== formatFilter) return false;
+      if (compatibleFormats.includes('vertical')) {
+        // The design is drawn again in the tall size, whatever it was saved in.
+        const tpl = getTemplateById(d.templateId);
+        if (!tpl || !suitsPlatform(tpl, channelSpec)) return false;
+      } else if (formatFilter !== 'channel_compatible' && d.format !== formatFilter) return false;
       if (q) {
         const tpl = getTemplateById(d.templateId);
         const hay = `${d.name} ${tpl?.name || ''} ${tpl?.category || ''}`.toLowerCase();
@@ -117,7 +120,7 @@ export const TemplatePickerModal: React.FC<TemplatePickerModalProps> = ({
       }
       return true;
     });
-  }, [savedDesigns, formatFilter, search]);
+  }, [savedDesigns, channelSpec, formatFilter, search]);
 
   if (!isOpen) return null;
 
@@ -192,7 +195,7 @@ export const TemplatePickerModal: React.FC<TemplatePickerModalProps> = ({
 
             <div className="flex flex-wrap items-center gap-2">
               {/* Template Type Filter: All Templates | Static | Animated */}
-              <div className="inline-flex items-center bg-white border border-gray-200 rounded-lg p-0.5">
+              {!channelSpec.animatedOnly && <div className="inline-flex items-center bg-white border border-gray-200 rounded-lg p-0.5">
                 {(
                   [
                     { id: 'all', label: 'All' },
@@ -217,10 +220,10 @@ export const TemplatePickerModal: React.FC<TemplatePickerModalProps> = ({
                     {item.label}
                   </button>
                 ))}
-              </div>
+              </div>}
 
               {/* Aspect Ratio Filter (scoped to channel-supported formats) */}
-              <div className="inline-flex items-center bg-white border border-gray-200 rounded-lg p-0.5">
+              {compatibleFormats.length > 1 && <div className="inline-flex items-center bg-white border border-gray-200 rounded-lg p-0.5">
                 <button
                   type="button"
                   onClick={() => setFormatFilter('channel_compatible')}
@@ -246,7 +249,7 @@ export const TemplatePickerModal: React.FC<TemplatePickerModalProps> = ({
                     {FORMAT_SPECS[fmt].shortLabel}
                   </button>
                 ))}
-              </div>
+              </div>}
 
               {/* Favorites */}
               <button

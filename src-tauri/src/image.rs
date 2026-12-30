@@ -10,6 +10,9 @@ use std::time::Duration;
 /// The largest image the app accepts, matching the main site's limit.
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 
+/// The largest video of a story or reel, matching the main site's limit.
+pub const MAX_VIDEO_BYTES: usize = 100 * 1024 * 1024;
+
 const GENERATE_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Which service draws the images, with its key. Saved in the local database.
@@ -67,6 +70,40 @@ pub fn from_data_url(data_url: &str) -> Result<Picture, String> {
     let bytes = STANDARD.decode(data.trim()).map_err(|_| "The image couldn't be read.".to_string())?;
     check_size(&bytes)?;
     Ok(Picture { bytes, extension })
+}
+
+/// Facebook stories and reels are channels of their own that take a video.
+pub fn takes_video(channel_id: &str) -> bool {
+    channel_id.starts_with("facebook_") && (channel_id.ends_with("_story") || channel_id.ends_with("_reel"))
+}
+
+pub fn is_video(file: &str) -> bool {
+    file.ends_with(".mp4")
+}
+
+/// Like `from_data_url`, but a story or reel channel also takes an MP4.
+pub fn from_data_url_for(channel_id: &str, data_url: &str) -> Result<Picture, String> {
+    let Some(data) = data_url.strip_prefix("data:video/mp4;base64,") else {
+        return from_data_url(data_url);
+    };
+    if !takes_video(channel_id) {
+        return Err("Only a Facebook story or reel can have a video.".into());
+    }
+    let bytes = STANDARD.decode(data.trim()).map_err(|_| "The video couldn't be read.".to_string())?;
+    check_video(bytes.len() as u64, &bytes)?;
+    Ok(Picture { bytes, extension: "mp4" })
+}
+
+/// `start` is at least the first bytes of the file.
+pub fn check_video(size: u64, start: &[u8]) -> Result<(), String> {
+    // Every MP4 names its type right after the length of its first box.
+    if start.get(4..8) != Some(b"ftyp") {
+        return Err("Pick an MP4 video.".into());
+    }
+    if size > MAX_VIDEO_BYTES as u64 {
+        return Err("The video is larger than 100 MB. Pick a smaller one.".into());
+    }
+    Ok(())
 }
 
 pub fn to_data_url(bytes: &[u8], extension: &str) -> String {
@@ -180,6 +217,21 @@ mod tests {
         assert!(from_data_url("data:text/plain;base64,aGk=").unwrap_err().contains("PNG"));
         assert!(from_data_url("hello").is_err());
         assert!(from_data_url("data:image/png;base64,").unwrap_err().contains("empty"));
+    }
+
+    #[test]
+    fn only_stories_and_reels_take_a_video() {
+        let video = format!("data:video/mp4;base64,{}", STANDARD.encode(b"\0\0\0\x18ftypmp42"));
+        assert_eq!(from_data_url_for("facebook_555_reel", &video).unwrap().extension, "mp4");
+        assert_eq!(from_data_url_for("facebook_555_story", &video).unwrap().extension, "mp4");
+        assert!(from_data_url_for("facebook_555", &video).is_err());
+        assert!(from_data_url_for("linkedin_personal", &video).is_err());
+        assert!(from_data_url(&video).is_err());
+
+        let other = format!("data:video/mp4;base64,{}", STANDARD.encode(b"not a video at all"));
+        assert!(from_data_url_for("facebook_555_reel", &other).unwrap_err().contains("MP4"));
+        assert_eq!(from_data_url_for("facebook_555_story", &to_data_url(&[1], "png")).unwrap().extension, "png");
+        assert!(check_video(MAX_VIDEO_BYTES as u64 + 1, b"\0\0\0\x18ftyp").unwrap_err().contains("100 MB"));
     }
 
     #[test]

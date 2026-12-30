@@ -84,7 +84,11 @@ export const TemplateCustomizeModal: React.FC<TemplateCustomizeModalProps> = ({
 
   const [format, setFormat] = useState<TemplateFormat>(safeInitialFormat);
   const [outputFormat, setOutputFormat] = useState<AnimatedOutputFormat>(
-    isAnimated ? initialOutputFormat ?? channelSpec.defaultAnimatedFormat : 'png'
+    !isAnimated
+      ? 'png'
+      : initialOutputFormat && channelSpec.animatedOutputs.includes(initialOutputFormat)
+      ? initialOutputFormat
+      : channelSpec.defaultAnimatedFormat
   );
   const [content, setContent] = useState<TemplateContent>(() => ({
     ...template.defaultContent,
@@ -384,10 +388,11 @@ export const TemplateCustomizeModal: React.FC<TemplateCustomizeModalProps> = ({
                   <div className="grid grid-cols-2 gap-1.5">
                     {(
                       [
+                        { id: 'mp4', label: 'MP4 Video', sub: 'No sound' },
                         { id: 'gif', label: 'GIF Loop', sub: 'Animated' },
                         { id: 'png', label: 'PNG Poster', sub: 'Still frame' },
                       ] as const
-                    ).map(opt => {
+                    ).filter(opt => channelSpec.animatedOutputs.includes(opt.id)).map(opt => {
                       const active = outputFormat === opt.id;
                       return (
                         <button

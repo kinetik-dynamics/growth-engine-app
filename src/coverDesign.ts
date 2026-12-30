@@ -11,7 +11,7 @@ export interface CoverDesign {
   templateId: string;
   templateName: string;
   format: TemplateFormat;
-  /** Moving templates can be posted as a GIF, or as one still frame. */
+  /** Moving templates can be posted as a GIF or one still frame, and as a video in a story or reel. */
   outputFormat: AnimatedOutputFormat;
   content: TemplateContent;
 }

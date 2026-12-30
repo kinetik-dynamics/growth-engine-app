@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { CoverDesign, SavedCoverTemplate } from "./coverDesign";
 
 export interface Session {
@@ -878,7 +878,9 @@ export const api = {
   setIdeaImage: (id: string, dataUrl: string) => invoke<Idea>("set_idea_image", { id, dataUrl }),
   removeIdeaImage: (id: string) => invoke<Idea>("remove_idea_image", { id }),
   generateIdeaImage: (id: string, prompt: string | null) => invoke<Idea>("generate_idea_image", { id, prompt }),
-  channelImage: (id: string, channelId: string) => invoke<string | null>("channel_image", { id, channelId }),
+  channelImage: (id: string, channelId: string) => invoke<string | null>("channel_image", { id, channelId }).then((source) => (source && !source.startsWith("data:") ? convertFileSrc(source) : source)),
+  /** Opens a file dialog for an MP4; null when cancelled. */
+  pickChannelVideo: (id: string, channelId: string) => invoke<Idea | null>("pick_channel_video", { id, channelId }),
   setChannelImage: (id: string, channelId: string, dataUrl: string) => invoke<Idea>("set_channel_image", { id, channelId, dataUrl }),
   removeChannelImage: (id: string, channelId: string) => invoke<Idea>("remove_channel_image", { id, channelId }),
   /** Saves an image drawn from a template, as the cover or as one channel's own image. */

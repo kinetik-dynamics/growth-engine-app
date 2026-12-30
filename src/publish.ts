@@ -68,7 +68,7 @@ export function friendlyDate(dateStr: string, today: string) {
 /** The short label the web app's channel panel shows for each channel. */
 export function channelLabel(channel: PublishChannel) {
   if (channel.platform === "LinkedIn") return channel.id === "linkedin_personal" ? "LinkedIn · Personal" : "LinkedIn · Company";
-  if (channel.platform === "Facebook") return "Facebook · Page";
+  if (channel.platform === "Facebook") return channel.name; // Page, Story or Reel
   if (channel.platform === "X") return "X · Account";
   return "Website";
 }

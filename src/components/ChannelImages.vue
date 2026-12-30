@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import type { ComposerChannel } from "../api";
 import { authorName, type CoverDesign } from "../coverDesign";
+import { formatOf, isVideo, templatePlatform, videoProblem } from "../formats";
 import type { IdeaImages } from "../ideaImages";
 import ChannelAvatar from "./ChannelAvatar.vue";
 import Icon from "./Icon.vue";
@@ -31,12 +32,19 @@ async function onPicked(event: Event) {
   if (file && pickingFor.value) await props.images.upload(file, pickingFor.value);
 }
 
+/** What is wrong with a channel's video, by the address it was read from. */
+const problems = ref<Record<string, string>>({});
+function checkVideo(channelId: string, event: Event) {
+  const video = event.target as HTMLVideoElement;
+  problems.value = { ...problems.value, [video.src]: videoProblem(channelId, video) };
+}
+
 /** The channel a template is being used for. It stays set while its editor is open. */
 const target = ref<ComposerChannel | null>(null);
 const mode = ref<"" | "pick" | "edit">("");
 const templates = computed(() => ({
   post: { id: props.images.ideaId, ...props.post },
-  platform: target.value?.platform ?? "",
+  platform: target.value ? templatePlatform(target.value) : "",
   authorName: authorName.value,
   design: target.value && props.images.designFor(target.value.id),
   mode: mode.value,
@@ -50,9 +58,14 @@ function openTemplates(channel: ComposerChannel, screen: "pick" | "edit") {
   mode.value = screen;
 }
 
+const isOff = (channelId: string) => formatOf(channelId) === "post" && off.value.includes(channelId);
+
 function describe(channelId: string) {
-  if (off.value.includes(channelId)) return "No image, text only";
-  if (props.images.own[channelId]) return "Its own image";
+  const own = props.images.own[channelId];
+  if (isOff(channelId)) return "No image, text only";
+  if (own) return isVideo(own) ? "Its own video" : "Its own image";
+  if (formatOf(channelId) === "reel") return "Needs a vertical video";
+  if (formatOf(channelId) === "story" && !props.images.cover) return "Needs an image or video";
   return props.images.cover ? "Cover image" : "No cover image yet";
 }
 </script>
@@ -74,27 +87,32 @@ function describe(channelId: string) {
       <div v-for="channel in channels" :key="channel.id" class="wp-schedule">
         <div class="wp-schedule-name">
           <ChannelAvatar :channel="channel" size="sm" />
-          <span class="chi-thumb" :class="{ off: off.includes(channel.id) }">
-            <img v-if="!off.includes(channel.id) && images.imageFor(channel.id)" :src="images.imageFor(channel.id)!" alt="" />
+          <span class="chi-thumb" :class="{ off: isOff(channel.id), tall: formatOf(channel.id) !== 'post' }">
+            <video v-if="isVideo(images.imageFor(channel.id))" :src="images.imageFor(channel.id)!" muted preload="metadata" @loadedmetadata="checkVideo(channel.id, $event)"></video>
+            <img v-else-if="!isOff(channel.id) && images.imageFor(channel.id)" :src="images.imageFor(channel.id)!" alt="" />
             <Icon v-else name="image" :size="14" />
           </span>
           <span class="chi-text">
             <span>{{ channel.name }}</span>
             <small>{{ describe(channel.id) }}</small>
+            <small v-if="problems[images.own[channel.id]]" class="chi-problem" role="status">{{ problems[images.own[channel.id]] }}</small>
           </span>
         </div>
         <div class="chi-actions">
-          <template v-if="!off.includes(channel.id)">
+          <template v-if="!isOff(channel.id)">
             <button type="button" class="wp-link" :disabled="images.busy !== ''" @click="openTemplates(channel, 'pick')">Template</button>
             <button v-if="images.designFor(channel.id)" type="button" class="wp-link" :disabled="images.busy !== ''" @click="openTemplates(channel, 'edit')">Edit</button>
-            <button type="button" class="wp-link" :disabled="images.busy !== ''" @click="pick(channel.id)">
-              {{ images.own[channel.id] ? "Replace" : "Upload" }}
+            <button v-if="formatOf(channel.id) !== 'reel'" type="button" class="wp-link" :disabled="images.busy !== ''" @click="pick(channel.id)">
+              {{ formatOf(channel.id) === "story" ? "Upload image" : images.own[channel.id] ? "Replace" : "Upload" }}
+            </button>
+            <button v-if="formatOf(channel.id) !== 'post'" type="button" class="wp-link" :disabled="images.busy !== ''" @click="images.pickVideo(channel.id)">
+              Upload video
             </button>
             <button v-if="images.own[channel.id]" type="button" class="wp-link" :disabled="images.busy !== ''" @click="images.removeOwn(channel.id)">
-              Use cover
+              {{ formatOf(channel.id) !== "reel" && images.cover ? "Use cover" : "Remove" }}
             </button>
           </template>
-          <label class="chi-switch" :title="off.includes(channel.id) ? 'Turn the image on' : 'Turn the image off'">
+          <label v-if="formatOf(channel.id) === 'post'" class="chi-switch" :title="off.includes(channel.id) ? 'Turn the image on' : 'Turn the image off'">
             <input
               type="checkbox"
               class="rc-switch-input"
