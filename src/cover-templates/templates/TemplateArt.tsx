@@ -1,10 +1,28 @@
 import React, { useLayoutEffect, useRef } from 'react';
+import { HAS_BENGALI } from '../utils/fonts';
 import { FORMAT_SPECS, type TemplateContent, type TemplateDefinition, type TemplateFormat } from './types';
 
 /** Facebook lays the page's name over the top of a story, and the reply box or caption over the bottom. */
 const SAFE_TOP = 250;
 const SAFE_BOTTOM = 300;
 const NEAR = 60;
+
+/** The line height Bengali needs, see [data-bengali] in styles.css. */
+const BENGALI_LINE = 1.25;
+
+/**
+ * The designs set their lines tight for Latin capitals and cut off what is
+ * outside. Bengali vowel signs reach further, so such a text gets more room.
+ */
+function makeRoomForBengali(root: HTMLElement) {
+  for (const block of root.querySelectorAll<HTMLElement>('[style*="line-clamp"]')) {
+    block.removeAttribute('data-bengali');
+    if (!HAS_BENGALI.test(block.textContent ?? '')) continue;
+    const { lineHeight, fontSize } = getComputedStyle(block);
+    const roomy = parseFloat(lineHeight) >= parseFloat(fontSize) * BENGALI_LINE;
+    block.setAttribute('data-bengali', roomy ? 'roomy' : 'tight');
+  }
+}
 
 /** Moves the texts of a story or reel out from under Facebook's own buttons. */
 function keepTextsClear(root: HTMLElement, width: number, height: number) {
@@ -65,6 +83,7 @@ export const TemplateArt: React.FC<{ template: TemplateDefinition; format: Templ
   const rootRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
+    makeRoomForBengali(rootRef.current!);
     if (!vertical) return;
     let gone = false;
     const arrange = () => !gone && rootRef.current && keepTextsClear(rootRef.current, width, height);
@@ -77,6 +96,9 @@ export const TemplateArt: React.FC<{ template: TemplateDefinition; format: Templ
 
   const Component = template.component;
   // The designs know 4:5 as their tall layout; it stretches to 9:16.
-  const art = <Component format={vertical ? 'portrait' : format} width={width} height={height} content={content} />;
-  return vertical ? <div ref={rootRef} style={{ width, height }}>{art}</div> : art;
+  return (
+    <div ref={rootRef} style={{ width, height }}>
+      <Component format={vertical ? 'portrait' : format} width={width} height={height} content={content} />
+    </div>
+  );
 };

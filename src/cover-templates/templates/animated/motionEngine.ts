@@ -1,5 +1,17 @@
 import gsap from 'gsap';
 import type { EditableFieldSchema, TemplateContent, TemplateFormat } from '../types';
+import { HAS_BENGALI } from '../../utils/fonts';
+
+type Segmenter = { segment(text: string): Iterable<{ segment: string }> };
+
+/** Letters as they are read. A Bengali letter with its signs and conjuncts stays one piece. */
+export function splitLetters(text: string): string[] {
+  // The TypeScript library this project targets does not know Intl.Segmenter yet.
+  const Segmenter = (Intl as unknown as { Segmenter?: new (locale: string, options: { granularity: 'grapheme' }) => Segmenter })
+    .Segmenter;
+  if (!Segmenter || !HAS_BENGALI.test(text)) return Array.from(text);
+  return Array.from(new Segmenter('bn', { granularity: 'grapheme' }).segment(text), part => part.segment);
+}
 
 /* ============================================================================
    DETERMINISTIC GSAP-POWERED MOTION MATH & EASING PRIMITIVES
@@ -425,7 +437,7 @@ export function drawOptionalHeadline(
   }
   if (curr && lines.length < 2) lines.push(curr);
 
-  const lineH = fontSize * 1.08;
+  const lineH = fontSize * (HAS_BENGALI.test(headline) ? 1.25 : 1.08);
   const x = align === 'center' ? width / 2 : align === 'right' ? width - m.padX : m.padX;
   const baseY =
     pos === 'top'

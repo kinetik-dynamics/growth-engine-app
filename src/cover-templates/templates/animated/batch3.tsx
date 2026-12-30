@@ -10,7 +10,9 @@ import {
   getStageMetrics,
   lerp,
   seg,
+  splitLetters,
 } from './motionEngine';
+import { HAS_BENGALI } from '../../utils/fonts';
 import { disposeThreeScene, renderThreeToCanvas2D } from './threeBridge';
 
 /* ============================================================================
@@ -64,8 +66,15 @@ function renderWordsThatAssemble(ctx: CanvasRenderingContext2D, state: Animation
     (width * 0.78) / (longest * 0.62),
     (height * 0.64) / Math.max(1, lines.length)
   );
-  const fontSize = Math.max(54, Math.min(m.isWide ? 148 : 196, baseFontSize));
-  const lineHeight = fontSize * 1.02;
+  const bengali = HAS_BENGALI.test(rawText);
+  let fontSize = Math.max(54, Math.min(m.isWide ? 148 : 196, baseFontSize));
+  if (bengali) {
+    // The number of letters says little about the width of Bengali text, so it is measured.
+    ctx.font = '700 100px "Anton", "Oswald", sans-serif';
+    const widest = Math.max(1, ...lines.map(l => ctx.measureText(l).width));
+    fontSize = Math.min(m.isWide ? 148 : 196, (width * 0.84 * 100) / widest, (height * 0.64) / lines.length);
+  }
+  const lineHeight = fontSize * (bengali ? 1.25 : 1.02);
   const totalH = lines.length * lineHeight;
   const startY = height * 0.5 - totalH * 0.5 + fontSize * 0.52;
 
@@ -76,7 +85,7 @@ function renderWordsThatAssemble(ctx: CanvasRenderingContext2D, state: Animation
 
   let charGlobalIdx = 0;
   lines.forEach((line, lineIdx) => {
-    const chars = Array.from(line);
+    const chars = splitLetters(line);
     const totalLineW = ctx.measureText(line).width;
     let cursorX = width * 0.5 - totalLineW * 0.5;
     const targetY = startY + lineIdx * lineHeight;
@@ -365,7 +374,8 @@ function renderTypographicDominoes(ctx: CanvasRenderingContext2D, state: Animati
   drawPaperTexture(ctx, width, height, bg, { grainAlpha: 0.25, vignette: 0.14 });
 
   const message = (content.headline ?? 'MOMENTUM COMPOUNDS.').trim().toUpperCase();
-  const letters = Array.from(message.replace(/\s+/g, '')).slice(0, 8);
+  const letters = splitLetters(message.replace(/\s+/g, '')).slice(0, 8);
+  const bengali = HAS_BENGALI.test(message);
   const count = Math.max(5, letters.length);
 
   // Render crisp 3D studio domino slabs falling in staggered chain reaction!
@@ -414,7 +424,8 @@ function renderTypographicDominoes(ctx: CanvasRenderingContext2D, state: Animati
         tctx.font = '900 220px "Anton", sans-serif';
         tctx.textAlign = 'center';
         tctx.textBaseline = 'middle';
-        tctx.fillText(letters[i] || '•', 128, 260);
+        // A Bengali conjunct can be wider than the tile.
+        tctx.fillText(letters[i] || '•', 128, 260, bengali ? 228 : undefined);
       }
       const tex = new THREE.CanvasTexture(texCanvas);
       const faceMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.34, metalness: 0.08 });

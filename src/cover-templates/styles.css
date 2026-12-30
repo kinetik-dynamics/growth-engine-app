@@ -55,3 +55,7 @@
 .tpl-root .tpl-font-reenie { font-family: "Reenie Beanie", cursive; }
 .tpl-root .tpl-font-marker { font-family: "Permanent Marker", cursive; }
 .tpl-root .tpl-font-mono { font-family: "IBM Plex Mono", monospace; }
+
+/* Set by TemplateArt. The margin keeps the tips of the highest signs without moving anything. */
+.tpl-root [data-bengali] { overflow: clip !important; overflow-clip-margin: 0.07em; letter-spacing: 0 !important; }
+.tpl-root [data-bengali="tight"] { line-height: 1.25 !important; }

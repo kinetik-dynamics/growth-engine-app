@@ -34,6 +34,8 @@ interface Face {
   weight: string;
   style?: "italic";
   range?: string;
+  /** Draws the letters at this part of the font size. */
+  size?: string;
 }
 
 /** The templates' fonts. They ship with the app, so covers look the same on every computer and offline. */
@@ -60,7 +62,10 @@ const FACES: Record<string, Face[]> = {
 
 const LATIN = "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD";
 const BENGALI = "U+0951-0952,U+0964-0965,U+0980-09FE,U+200C-200D,U+20B9,U+25CC";
-const HAS_BENGALI = /[\u0980-\u09FE]/;
+export const HAS_BENGALI = /[\u0980-\u09FE]/;
+
+/** Hind Siliguri looks large next to the Latin fonts, and its vowel signs need the room above and below. */
+const BENGALI_SIZE = "86%";
 
 /** Families with one, heavy weight: their Bengali is heavy too. */
 const HEAVY = ["Anton", "Archivo Black", "Permanent Marker"];
@@ -82,12 +87,12 @@ const facesOf = (family: string, bengali: boolean): Face[] =>
     split(face.weight).flatMap((weight) => {
       const bold = HEAVY.includes(family) || Number(weight.split(" ")[0]) > 500;
       const latin = { ...face, weight, range: LATIN };
-      return bengali ? [latin, { ...latin, url: bold ? bengali700 : bengali400, range: BENGALI }] : [latin];
+      return bengali ? [latin, { ...latin, url: bold ? bengali700 : bengali400, range: BENGALI, size: BENGALI_SIZE }] : [latin];
     }),
   );
 
 const rule = (family: string, face: Face, url: string) =>
-  `@font-face{font-family:"${family}";font-weight:${face.weight};font-style:${face.style ?? "normal"};unicode-range:${face.range};src:url("${url}") format("woff2");}`;
+  `@font-face{font-family:"${family}";font-weight:${face.weight};font-style:${face.style ?? "normal"};unicode-range:${face.range};${face.size ? `size-adjust:${face.size};` : ""}src:url("${url}") format("woff2");}`;
 
 const sheet = document.createElement("style");
 sheet.textContent = Object.keys(FACES)
