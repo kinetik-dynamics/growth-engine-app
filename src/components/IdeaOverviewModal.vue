@@ -103,7 +103,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKey));
 
         <section>
           <div class="pd-label">Cover image</div>
-          <CoverImageEditor :prompt="imagePrompt" :images="images" :post="{ title: current.title, text: content || current.shortNotes }" readonly-prompt />
+          <CoverImageEditor :prompt="imagePrompt" :images="images" :post="{ title: current.title, text: content || current.shortNotes }" :platform="planned?.platform ?? ''" readonly-prompt />
         </section>
       </div>
 

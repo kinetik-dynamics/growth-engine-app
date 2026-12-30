@@ -18,6 +18,7 @@ import Icon from "./components/Icon.vue";
 import type { IconName } from "./icons";
 import { checkForUpdate, updateAvailable, updateChecking, updateInstalling } from "./updater";
 import { startOverviewTimer, stopOverviewTimer } from "./overviewStore";
+import { authorName } from "./coverDesign";
 import { settingsUnsaved } from "./settingsNav";
 
 type Page = "overview" | "offers" | "icps" | "proof" | "queue" | "pipeline" | "sites" | "ideas" | "templates" | "publish" | "settings";
@@ -53,7 +54,11 @@ const session = ref<Session | null>(null);
 const page = ref<Page>("overview");
 const appVersion = ref("");
 
-watch(session, (current) => (current ? startOverviewTimer() : stopOverviewTimer()));
+watch(session, (current) => {
+  authorName.value = current?.userName ?? "";
+  if (current) startOverviewTimer();
+  else stopOverviewTimer();
+});
 
 onMounted(async () => {
   try {

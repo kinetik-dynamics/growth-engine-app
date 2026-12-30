@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { CoverTemplate, Design } from "./design/model";
+import type { CoverDesign, SavedCoverTemplate } from "./coverDesign";
 
 export interface Session {
   baseUrl: string;
@@ -146,9 +146,9 @@ export interface Idea {
   /** Channel id → image file, for channels with their own image; load one with api.channelImage. */
   channelImages: Record<string, string>;
   /** The design the cover was drawn from; null when it was uploaded or generated. */
-  coverDesign: Design | null;
+  coverDesign: CoverDesign | null;
   /** Channel id → design, for channel images drawn from a template. */
-  channelDesigns: Record<string, Design>;
+  channelDesigns: Record<string, CoverDesign>;
   /** The idea skill the plan wrote this idea with. */
   skillName: string | null;
 }
@@ -882,18 +882,17 @@ export const api = {
   setChannelImage: (id: string, channelId: string, dataUrl: string) => invoke<Idea>("set_channel_image", { id, channelId, dataUrl }),
   removeChannelImage: (id: string, channelId: string) => invoke<Idea>("remove_channel_image", { id, channelId }),
   /** Saves an image drawn from a template, as the cover or as one channel's own image. */
-  setDesignedImage: (id: string, channelId: string | null, dataUrl: string, design: Design) =>
+  setDesignedImage: (id: string, channelId: string | null, dataUrl: string, design: CoverDesign) =>
     invoke<Idea>("set_designed_image", { id, channelId, dataUrl, design }),
-  /** Adds the starters on the first call only, and returns every template. */
-  seedCoverTemplates: (starters: { name: string; design: Design }[]) => invoke<CoverTemplate[]>("seed_cover_templates", { starters }),
-  /** A null id creates a template. */
-  saveCoverTemplate: (id: string | null, name: string, design: Design) => invoke<CoverTemplate[]>("save_cover_template", { id, name, design }),
-  deleteCoverTemplate: (id: string) => invoke<CoverTemplate[]>("delete_cover_template", { id }),
-  setDefaultCoverTemplate: (id: string) => invoke<CoverTemplate[]>("set_default_cover_template", { id }),
-  listTemplateBackgrounds: () => invoke<string[]>("list_template_backgrounds"),
+  /** The templates the user saved, oldest first. */
+  listCoverTemplates: () => invoke<SavedCoverTemplate[]>("list_cover_templates"),
+  /** A null id, or one that doesn't exist yet, creates a template. */
+  saveCoverTemplate: (id: string | null, name: string, design: CoverDesign) => invoke<SavedCoverTemplate[]>("save_cover_template", { id, name, design }),
+  deleteCoverTemplate: (id: string) => invoke<SavedCoverTemplate[]>("delete_cover_template", { id }),
   templateAsset: (file: string) => invoke<string | null>("template_asset", { file }),
-  addTemplateAsset: (background: boolean, dataUrl: string) => invoke<string>("add_template_asset", { background, dataUrl }),
-  deleteTemplateAsset: (file: string) => invoke<void>("delete_template_asset", { file }),
+  addTemplateAsset: (dataUrl: string) => invoke<string>("add_template_asset", { dataUrl }),
+  /** Asks where to save a picture or video; null when cancelled. */
+  saveMedia: (name: string, dataUrl: string) => invoke<string | null>("save_media", { name, dataUrl }),
   /** For at most five posts at once. Posts the agent skipped are missing from the answer. */
   writeCoverTexts: (provider: string, fields: CoverField[], posts: CoverPost[]) =>
     invoke<{ id: string; texts: Record<string, string> }[]>("write_cover_texts", { provider, fields, posts }),

@@ -1,0 +1,57 @@
+@layer theme;
+@import "tailwindcss/theme.css" layer(theme);
+
+@theme {
+  --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", Consolas, monospace;
+}
+
+/*
+ * The templates and their screens are written with Tailwind. Everything stays
+ * inside .tpl-root, so neither the reset nor the utilities reach the app, and
+ * the utilities win over the app's own element styles.
+ */
+.tpl-root {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: #111827;
+  -webkit-font-smoothing: antialiased;
+}
+/* No weight at all: utilities such as space-y and divide-y have none either, and must win. */
+:where(.tpl-root *), :where(.tpl-root *)::before, :where(.tpl-root *)::after { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid #e5e7eb; }
+.tpl-root :where(h1, h2, h3, h4) { font-size: inherit; font-weight: inherit; }
+.tpl-root :where(img, svg, video, canvas) { display: block; vertical-align: middle; }
+.tpl-root :where(img, video) { max-width: 100%; height: auto; }
+.tpl-root :where(button, input, select, textarea) { font: inherit; letter-spacing: inherit; color: inherit; background: transparent; border-radius: 0; }
+.tpl-root :where(button):not(:disabled) { cursor: pointer; }
+.tpl-root :where(ol, ul) { list-style: none; }
+.tpl-root :where(table) { border-collapse: collapse; }
+.tpl-root ::-webkit-scrollbar { width: 6px; height: 6px; }
+.tpl-root ::-webkit-scrollbar-track { background: transparent; }
+.tpl-root ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
+.tpl-root ::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
+.tpl-root :focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+
+.tpl-root {
+  @tailwind utilities source("./");
+}
+
+.tpl-root .tpl-font-anton { font-family: "Anton", Impact, sans-serif; }
+.tpl-root .tpl-font-oswald { font-family: "Oswald", sans-serif; }
+.tpl-root .tpl-font-archivo { font-family: "Archivo Black", sans-serif; }
+.tpl-root .tpl-font-unbounded { font-family: "Unbounded", sans-serif; }
+.tpl-root .tpl-font-syne { font-family: "Syne", sans-serif; }
+.tpl-root .tpl-font-grotesk { font-family: "Space Grotesk", sans-serif; }
+.tpl-root .tpl-font-dmsans { font-family: "DM Sans", sans-serif; }
+.tpl-root .tpl-font-jakarta { font-family: "Plus Jakarta Sans", sans-serif; }
+.tpl-root .tpl-font-inter { font-family: "Inter", sans-serif; }
+.tpl-root .tpl-font-bodoni { font-family: "Bodoni Moda", Georgia, serif; }
+.tpl-root .tpl-font-playfair { font-family: "Playfair Display", Georgia, serif; }
+.tpl-root .tpl-font-fraunces { font-family: "Fraunces", Georgia, serif; }
+.tpl-root .tpl-font-instrument { font-family: "Instrument Serif", Georgia, serif; }
+.tpl-root .tpl-font-cormorant { font-family: "Cormorant Garamond", Georgia, serif; }
+.tpl-root .tpl-font-caveat { font-family: "Caveat", cursive; }
+.tpl-root .tpl-font-reenie { font-family: "Reenie Beanie", cursive; }
+.tpl-root .tpl-font-marker { font-family: "Permanent Marker", cursive; }
+.tpl-root .tpl-font-mono { font-family: "IBM Plex Mono", monospace; }

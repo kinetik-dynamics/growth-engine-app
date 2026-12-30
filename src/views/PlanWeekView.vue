@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch, shallowRef } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   api,
@@ -19,9 +19,8 @@ import { channelsFor, MAX_POSTS_PER_CHANNEL, nextMonday, slotsFor, weekLabel } f
 import Icon from "../components/Icon.vue";
 import PlatformIcon from "../components/PlatformIcon.vue";
 import SectionCard from "../components/SectionCard.vue";
-import TemplateGrid from "../components/design/TemplateGrid.vue";
-import { loadTemplates, makeCovers } from "../design/covers";
-import type { CoverTemplate } from "../design/model";
+import ReactIsland from "../components/ReactIsland.vue";
+import { authorName, type CoverDesign } from "../coverDesign";
 
 const props = defineProps<{ websiteUrl: string | null }>();
 const emit = defineEmits<{ close: []; generated: [ideas: Idea[], requested: number, coverProblem: string]; openSettings: [] }>();
@@ -67,9 +66,13 @@ const provider = ref("");
 const withImages = ref(false);
 /** With images: fill in a cover template, draw them with the image API, or only write each idea's image prompt. */
 const imageMode = ref<"template" | "generate" | "prompt">("template");
-const templates = ref<CoverTemplate[]>([]);
-const templateId = ref("");
-const template = computed(() => templates.value.find((item) => item.id === templateId.value) ?? null);
+const template = shallowRef<CoverDesign | null>(null);
+const templateChoice = computed(() => ({
+  value: template.value,
+  platform: [...activeChannels.value].sort((a, b) => counts[b.id] - counts[a.id])[0]?.platform ?? "",
+  disabled: generating.value,
+  onChange: (picked: CoverDesign) => (template.value = picked),
+}));
 const usesTemplate = computed(() => withImages.value && imageMode.value === "template");
 const imageApi = ref<ImageApiStatus | null>(null);
 
@@ -124,17 +127,15 @@ onMounted(async () => {
   unlisten = await listen<PlanProgress>("plan-progress", ({ payload }) => onProgress(payload));
   try {
     let channelSkills: ChannelSkill[];
-    [, clis.value, ideaCounts.value, skills.value, channelSkills, imageApi.value, templates.value] = await Promise.all([
+    [, clis.value, ideaCounts.value, skills.value, channelSkills, imageApi.value] = await Promise.all([
       loadOffers(1),
       api.detectClis(),
       api.offerIdeaCounts(),
       api.listSkills(),
       api.listChannelSkills(),
       api.getImageApi(),
-      loadTemplates(),
     ]);
     for (const row of channelSkills) channelSkillIds[row.channelId] = row.skillId;
-    templateId.value = (templates.value.find((item) => item.isDefault) ?? templates.value[0])?.id ?? "";
     hasOffers.value = offers.value.length > 0;
     pickedOffers.value = offers.value.slice(0, 1);
     provider.value = installed.value[0]?.id ?? "";
@@ -251,13 +252,15 @@ async function generate() {
 }
 
 /** The ideas are saved by now, so a cover that fails is reported and never loses them. */
-async function drawCovers(ideas: Idea[], { name, design }: CoverTemplate) {
+async function drawCovers(ideas: Idea[], design: CoverDesign) {
   const saved = new Map(ideas.map((idea) => [idea.id, idea]));
   liveText.value = "";
-  activity.value.push({ kind: "stage", message: `Making ${ideas.length} covers with "${name}"` });
+  activity.value.push({ kind: "stage", message: `Making ${ideas.length} covers with "${design.templateName}"` });
+  const { makeCovers } = await import("../cover-templates");
   const { made, problem } = await makeCovers({
     posts: ideas.map((idea) => ({ id: idea.id, title: idea.title, text: idea.suggestedDraft || idea.shortNotes })),
     design,
+    authorName: authorName.value,
     provider: provider.value,
     onSaved: (idea) => saved.set(idea.id, idea),
     onProgress: (done) => activity.value.push({ kind: "stage", message: `Made cover ${done} of ${ideas.length}` }),
@@ -275,7 +278,7 @@ function openImageSettings() {
 const coverImagesLabel = computed(() => {
   if (step.value <= 2) return "Picked later";
   if (!withImages.value) return "No";
-  if (usesTemplate.value) return `Yes · ${template.value?.name ?? "template"}`;
+  if (usesTemplate.value) return `Yes · ${template.value?.templateName ?? "template"}`;
   return imageMode.value === "generate" ? "Yes · drawn by API" : "Yes · prompts only";
 });
 
@@ -574,7 +577,7 @@ async function allowAndRetry() {
                   <span>Copy each idea's prompt on its Write post page, make the image anywhere, then upload it.</span>
                 </button>
               </div>
-              <TemplateGrid v-if="imageMode === 'template'" v-model="templateId" :templates="templates" :disabled="generating" style="margin-top: 14px" />
+              <ReactIsland v-if="imageMode === 'template'" name="TemplateChoice" :with="templateChoice" style="margin-top: 14px"><div class="skeleton" style="height: 120px"></div></ReactIsland>
               <div v-if="imageMode === 'generate' && !imageApi?.configured" class="wp-alert wp-alert-info pw-image-setup" role="status">
                 <Icon name="alertCircle" :size="16" />
                 <span>

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import type { ComposerChannel } from "../api";
+import { authorName, type CoverDesign } from "../coverDesign";
 import type { IdeaImages } from "../ideaImages";
 import ChannelAvatar from "./ChannelAvatar.vue";
-import TemplateButtons from "./design/TemplateButtons.vue";
 import Icon from "./Icon.vue";
+import ReactIsland from "./ReactIsland.vue";
 
 /** Per picked channel: whether its post has an image, and an own image instead of the cover. */
 const props = defineProps<{ images: IdeaImages; channels: ComposerChannel[]; post: { title: string; text: string } }>();
@@ -28,6 +29,25 @@ async function onPicked(event: Event) {
   const file = input.files?.[0];
   input.value = "";
   if (file && pickingFor.value) await props.images.upload(file, pickingFor.value);
+}
+
+/** The channel a template is being used for. It stays set while its editor is open. */
+const target = ref<ComposerChannel | null>(null);
+const mode = ref<"" | "pick" | "edit">("");
+const templates = computed(() => ({
+  post: { id: props.images.ideaId, ...props.post },
+  platform: target.value?.platform ?? "",
+  authorName: authorName.value,
+  design: target.value && props.images.designFor(target.value.id),
+  mode: mode.value,
+  onMode: (next: typeof mode.value) => (mode.value = next),
+  recommend: false,
+  onApply: (image: string, made: CoverDesign) => props.images.applyDesign(image, made, target.value!.id),
+}));
+
+function openTemplates(channel: ComposerChannel, screen: "pick" | "edit") {
+  target.value = channel;
+  mode.value = screen;
 }
 
 function describe(channelId: string) {
@@ -65,7 +85,8 @@ function describe(channelId: string) {
         </div>
         <div class="chi-actions">
           <template v-if="!off.includes(channel.id)">
-            <TemplateButtons :images="images" :post="post" :channel-id="channel.id" link />
+            <button type="button" class="wp-link" :disabled="images.busy !== ''" @click="openTemplates(channel, 'pick')">Template</button>
+            <button v-if="images.designFor(channel.id)" type="button" class="wp-link" :disabled="images.busy !== ''" @click="openTemplates(channel, 'edit')">Edit</button>
             <button type="button" class="wp-link" :disabled="images.busy !== ''" @click="pick(channel.id)">
               {{ images.own[channel.id] ? "Replace" : "Upload" }}
             </button>
@@ -86,5 +107,6 @@ function describe(channelId: string) {
         </div>
       </div>
     </div>
+    <ReactIsland v-if="target" :key="target.id" name="PostTemplates" :with="templates" />
   </div>
 </template>

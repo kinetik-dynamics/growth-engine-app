@@ -805,17 +805,14 @@ pub struct CoverTemplate {
     pub id: String,
     pub name: String,
     pub design: Value,
-    pub is_default: bool,
     pub created_at: u64,
     pub updated_at: u64,
 }
 
-const TEMPLATES_SEEDED: &str = "cover_templates_seeded";
-
-/// Oldest first, so the starters stay where they are when more are added.
+/// The templates the user saved, oldest first.
 pub fn list_cover_templates(conn: &Connection) -> Result<Vec<CoverTemplate>, String> {
     let mut statement = conn
-        .prepare("SELECT id, name, design, is_default, created_at, updated_at FROM cover_templates ORDER BY created_at, rowid")
+        .prepare("SELECT id, name, design, created_at, updated_at FROM cover_templates ORDER BY created_at, rowid")
         .map_err(describe)?;
     let templates = statement
         .query_map([], |row| {
@@ -823,9 +820,8 @@ pub fn list_cover_templates(conn: &Connection) -> Result<Vec<CoverTemplate>, Str
                 id: row.get(0)?,
                 name: row.get(1)?,
                 design: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
-                is_default: row.get::<_, i64>(3)? != 0,
-                created_at: row.get::<_, i64>(4)? as u64,
-                updated_at: row.get::<_, i64>(5)? as u64,
+                created_at: row.get::<_, i64>(3)? as u64,
+                updated_at: row.get::<_, i64>(4)? as u64,
             })
         })
         .map_err(describe)?
@@ -835,29 +831,10 @@ pub fn list_cover_templates(conn: &Connection) -> Result<Vec<CoverTemplate>, Str
     Ok(templates.into_iter().filter(|template| template.design.is_object()).collect())
 }
 
-/// Adds the starter templates the first time only, so deleted ones stay deleted.
-pub fn seed_cover_templates(conn: &mut Connection, starters: &[(String, Value)], now: u64) -> Result<(), String> {
-    if get_setting(conn, TEMPLATES_SEEDED)?.is_some() {
-        return Ok(());
-    }
-    let transaction = conn.transaction().map_err(describe)?;
-    for (index, (name, design)) in starters.iter().enumerate() {
-        transaction
-            .execute(
-                "INSERT OR IGNORE INTO cover_templates (id, name, design, is_default, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                params![format!("starter-{index}"), name, design.to_string(), index == 0, now as i64],
-            )
-            .map_err(describe)?;
-    }
-    set_setting(&transaction, TEMPLATES_SEEDED, Some("1"))?;
-    transaction.commit().map_err(describe)
-}
-
 /// Creates the template, or updates its name and design when the id exists.
 pub fn save_cover_template(conn: &Connection, id: &str, name: &str, design: &Value, now: u64) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO cover_templates (id, name, design, is_default, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, NOT EXISTS (SELECT 1 FROM cover_templates), ?4, ?4) \
+        "INSERT INTO cover_templates (id, name, design, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4) \
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, design = excluded.design, updated_at = excluded.updated_at",
         params![id, name, design.to_string(), now as i64],
     )
@@ -865,36 +842,8 @@ pub fn save_cover_template(conn: &Connection, id: &str, name: &str, design: &Val
     .map_err(describe)
 }
 
-pub fn set_default_cover_template(conn: &Connection, id: &str) -> Result<(), String> {
-    conn.execute(
-        "UPDATE cover_templates SET is_default = (id = ?1) WHERE EXISTS (SELECT 1 FROM cover_templates WHERE id = ?1)",
-        [id],
-    )
-    .map(|_| ())
-    .map_err(describe)
-}
-
-/// Deletes the template; the oldest one left takes over as the default.
 pub fn delete_cover_template(conn: &Connection, id: &str) -> Result<(), String> {
-    conn.execute("DELETE FROM cover_templates WHERE id = ?1", [id]).map_err(describe)?;
-    conn.execute(
-        "UPDATE cover_templates SET is_default = 1 WHERE NOT EXISTS (SELECT 1 FROM cover_templates WHERE is_default = 1) \
-         AND rowid = (SELECT rowid FROM cover_templates ORDER BY created_at, rowid LIMIT 1)",
-        [],
-    )
-    .map(|_| ())
-    .map_err(describe)
-}
-
-/// Whether a template or an idea's design still shows this picture.
-pub fn template_asset_in_use(conn: &Connection, file: &str) -> Result<bool, String> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM cover_templates WHERE instr(design, ?1)) \
-         OR EXISTS (SELECT 1 FROM ideas WHERE instr(ifnull(cover_design, ''), ?1) OR instr(channel_designs, ?1))",
-        [file],
-        |row| row.get(0),
-    )
-    .map_err(describe)
+    conn.execute("DELETE FROM cover_templates WHERE id = ?1", [id]).map(|_| ()).map_err(describe)
 }
 
 /* Idea skills */
@@ -2135,28 +2084,18 @@ mod tests {
     }
 
     #[test]
-    fn starter_templates_are_added_once_and_one_template_is_always_the_default() {
-        let mut conn = memory_db();
-        let design = serde_json::json!({ "background": { "image": "asset:bg-1.jpg" } });
-        let starters = [("One".to_string(), design.clone()), ("Two".to_string(), serde_json::json!({}))];
-        seed_cover_templates(&mut conn, &starters, 1).unwrap();
+    fn saving_a_template_again_updates_it() {
+        let conn = memory_db();
         save_cover_template(&conn, "mine", "Mine", &serde_json::json!({ "v": 1 }), 5).unwrap();
-        save_cover_template(&conn, "mine", "Renamed", &serde_json::json!({ "v": 2 }), 6).unwrap();
+        save_cover_template(&conn, "other", "Other", &serde_json::json!({}), 6).unwrap();
+        save_cover_template(&conn, "mine", "Renamed", &serde_json::json!({ "v": 2 }), 7).unwrap();
 
         let templates = list_cover_templates(&conn).unwrap();
-        assert_eq!(templates.iter().map(|t| (t.name.as_str(), t.is_default)).collect::<Vec<_>>(), [("One", true), ("Two", false), ("Renamed", false)]);
-        assert_eq!((templates[2].created_at, templates[2].updated_at), (5, 6));
-        assert!(template_asset_in_use(&conn, "bg-1.jpg").unwrap());
+        assert_eq!(templates.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Renamed", "Other"]);
+        assert_eq!((templates[0].created_at, templates[0].updated_at, &templates[0].design["v"]), (5, 7, &serde_json::json!(2)));
 
-        set_default_cover_template(&conn, "mine").unwrap();
-        set_default_cover_template(&conn, "missing").unwrap();
-        delete_cover_template(&conn, "starter-0").unwrap();
-        assert!(!template_asset_in_use(&conn, "bg-1.jpg").unwrap());
         delete_cover_template(&conn, "mine").unwrap();
-        seed_cover_templates(&mut conn, &starters, 9).unwrap();
-
-        let left = list_cover_templates(&conn).unwrap();
-        assert_eq!(left.iter().map(|t| (t.name.as_str(), t.is_default)).collect::<Vec<_>>(), [("Two", true)]);
+        assert_eq!(list_cover_templates(&conn).unwrap().len(), 1);
     }
 
     #[test]

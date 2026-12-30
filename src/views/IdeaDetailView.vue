@@ -437,8 +437,8 @@ function openConnections() {
             </div>
           </SectionCard>
 
-          <SectionCard icon="image" title="Cover image" hint="Goes out with the post. Turn it off, or use a different image, per channel.">
-            <CoverImageEditor ref="coverEditor" v-model:prompt="details.imagePrompt" :images="images" :post="{ title: details.title, text }" :before-generate="savePrompt" />
+          <SectionCard icon="image" title="Post image" hint="Use a template, upload an image, or draw one. Each channel can have its own.">
+            <CoverImageEditor ref="coverEditor" v-model:prompt="details.imagePrompt" :images="images" :post="{ title: details.title, text }" :platform="selectedChannels[0]?.platform ?? planned?.platform ?? ''" :before-generate="savePrompt" />
             <ChannelImages v-model:off="imageOff" :images="images" :post="{ title: details.title, text }" :channels="selectedChannels" style="margin-top: 16px" />
           </SectionCard>
 

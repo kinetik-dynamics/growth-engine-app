@@ -468,19 +468,9 @@ fn set_designed_image(app: AppHandle, id: String, channel_id: Option<String>, da
 
 /* Cover templates */
 
-#[derive(serde::Deserialize)]
-struct StarterTemplate {
-    name: String,
-    design: Value,
-}
-
-/// Adds the starter templates on the first visit and returns all templates.
 #[tauri::command]
-fn seed_cover_templates(app: AppHandle, starters: Vec<StarterTemplate>) -> Result<Vec<db::CoverTemplate>, String> {
-    let mut conn = store::database(&app)?;
-    let starters: Vec<(String, Value)> = starters.into_iter().map(|starter| (starter.name, starter.design)).collect();
-    db::seed_cover_templates(&mut conn, &starters, now_ms())?;
-    db::list_cover_templates(&conn)
+fn list_cover_templates(app: AppHandle) -> Result<Vec<db::CoverTemplate>, String> {
+    db::list_cover_templates(&store::database(&app)?)
 }
 
 /// Creates a template, or updates the one with `id`.
@@ -507,34 +497,32 @@ fn delete_cover_template(app: AppHandle, id: String) -> Result<Vec<db::CoverTemp
 }
 
 #[tauri::command]
-fn set_default_cover_template(app: AppHandle, id: String) -> Result<Vec<db::CoverTemplate>, String> {
-    let conn = store::database(&app)?;
-    db::set_default_cover_template(&conn, &id)?;
-    db::list_cover_templates(&conn)
-}
-
-/// The backgrounds the user added, next to the ones that ship with the app.
-#[tauri::command]
-fn list_template_backgrounds(app: AppHandle) -> Result<Vec<String>, String> {
-    store::list_template_backgrounds(&app)
-}
-
-#[tauri::command]
 fn template_asset(app: AppHandle, file: String) -> Result<Option<String>, String> {
     store::read_template_asset(&app, &file)
 }
 
 #[tauri::command]
-fn add_template_asset(app: AppHandle, background: bool, data_url: String) -> Result<String, String> {
-    store::save_template_asset(&app, background, &image::from_data_url(&data_url)?, now_ms())
+fn add_template_asset(app: AppHandle, data_url: String) -> Result<String, String> {
+    store::save_template_asset(&app, &image::from_data_url(&data_url)?, now_ms())
 }
 
+/// Saves a finished picture or video with a native save dialog; `None` when cancelled.
 #[tauri::command]
-fn delete_template_asset(app: AppHandle, file: String) -> Result<(), String> {
-    if db::template_asset_in_use(&store::database(&app)?, &file)? {
-        return Err("A template or a cover still uses this background. Change it there first.".into());
-    }
-    store::delete_template_asset(&app, &file)
+async fn save_media(app: AppHandle, name: String, data_url: String) -> Result<Option<String>, String> {
+    use base64::Engine;
+    use tauri_plugin_dialog::DialogExt;
+
+    let (_, data) = data_url.split_once(";base64,").ok_or("That file couldn't be read.")?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "That file couldn't be read.")?;
+    let extension = name.rsplit('.').next().unwrap_or("png").to_string();
+    let picked =
+        app.dialog().file().set_title("Save cover").set_file_name(&name).add_filter(extension.to_uppercase(), &[&extension]).blocking_save_file();
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| format!("Couldn't save the file: {e}"))?;
+    Ok(Some(path.display().to_string()))
 }
 
 /// Asks the AI agent for the words of a cover template, for a few posts at
@@ -2603,14 +2591,12 @@ pub fn run() {
             set_channel_image,
             remove_channel_image,
             set_designed_image,
-            seed_cover_templates,
+            list_cover_templates,
             save_cover_template,
             delete_cover_template,
-            set_default_cover_template,
-            list_template_backgrounds,
             template_asset,
             add_template_asset,
-            delete_template_asset,
+            save_media,
             write_cover_texts,
             list_ideas,
             add_idea,

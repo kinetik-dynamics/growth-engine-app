@@ -1,0 +1,542 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Search,
+  Heart,
+  Eye,
+  Bookmark,
+  Trash2,
+  X,
+  ArrowUpRight,
+} from 'lucide-react';
+import {
+  FORMAT_ORDER,
+  FORMAT_SPECS,
+  TEMPLATE_CATEGORIES,
+  type SavedTemplateDesign,
+  type TemplateCategory,
+  type TemplateDefinition,
+  type TemplateFormat,
+} from '../templates/types';
+import { getTemplateById } from '../templates/registry';
+import { TemplateStage } from '../templates/TemplateStage';
+
+interface TemplateLibraryProps {
+  templates: TemplateDefinition[];
+  favorites: string[];
+  savedDesigns: SavedTemplateDesign[];
+  onToggleFavorite: (templateId: string) => void;
+  onPreview: (template: TemplateDefinition, format: TemplateFormat) => void;
+  onUseTemplate: (template: TemplateDefinition, format: TemplateFormat) => void;
+  onOpenSavedDesign: (design: SavedTemplateDesign) => void;
+  onDeleteSavedDesign: (designId: string) => void;
+}
+
+const CATEGORY_SHORT_LABEL: Record<TemplateCategory, string> = {
+  'Photography-based': 'Photography',
+  'Editorial and magazine-style': 'Editorial',
+  'Conceptual illustrations': 'Illustrations',
+  'Minimal typography': 'Typography',
+  'Quotes and thought leadership': 'Quotes',
+  'Statistics and research': 'Statistics',
+  'Problem vs. solution': 'Problem / Solution',
+  'Educational and informational': 'Educational',
+  'Promotional and announcements': 'Promotional',
+  'Personal branding': 'Personal Brand',
+};
+
+export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
+  templates,
+  favorites,
+  savedDesigns,
+  onToggleFavorite,
+  onPreview,
+  onUseTemplate,
+  onOpenSavedDesign,
+  onDeleteSavedDesign,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeType, setActiveType] = useState<'all' | 'static' | 'animated'>('all');
+  const [activeCategory, setActiveCategory] = useState<TemplateCategory | 'All'>('All');
+  const [activeFormat, setActiveFormat] = useState<TemplateFormat | 'all'>('all');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [viewMode, setViewMode] = useState<'library' | 'saved'>('library');
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  const typeCounts = useMemo(() => {
+    let staticCount = 0;
+    let animatedCount = 0;
+    for (const t of templates) {
+      if (t.templateType === 'animated') animatedCount++;
+      else staticCount++;
+    }
+    return { all: templates.length, static: staticCount, animated: animatedCount };
+  }, [templates]);
+
+  const categoryCounts = useMemo(() => {
+    const map: Record<string, number> = { All: 0 };
+    for (const t of templates) {
+      const kind = t.templateType === 'animated' ? 'animated' : 'static';
+      if (activeType !== 'all' && kind !== activeType) continue;
+      map.All += 1;
+      map[t.category] = (map[t.category] || 0) + 1;
+    }
+    return map;
+  }, [templates, activeType]);
+
+  const filteredTemplates = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return templates.filter(t => {
+      const kind = t.templateType === 'animated' ? 'animated' : 'static';
+      if (activeType !== 'all' && kind !== activeType) return false;
+      if (favoritesOnly && !favorites.includes(t.id)) return false;
+      if (activeCategory !== 'All' && t.category !== activeCategory) return false;
+      if (activeFormat !== 'all' && !t.supportedFormats.includes(activeFormat)) return false;
+      if (q) {
+        const haystack = [
+          t.name,
+          t.category,
+          kind,
+          ...t.tags,
+          t.defaultContent.headline || '',
+          t.defaultContent.quote || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [templates, searchQuery, activeType, activeCategory, activeFormat, favoritesOnly, favorites]);
+
+  const filteredSavedDesigns = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return savedDesigns.filter(d => {
+      if (activeFormat !== 'all' && d.format !== activeFormat) return false;
+      if (q) {
+        const base = getTemplateById(d.templateId);
+        const hay = `${d.name} ${base?.name || ''} ${base?.category || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [savedDesigns, searchQuery, activeFormat]);
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setActiveType('all');
+    setActiveCategory('All');
+    setActiveFormat('all');
+    setFavoritesOnly(false);
+  };
+
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    activeType !== 'all' ||
+    activeCategory !== 'All' ||
+    activeFormat !== 'all' ||
+    favoritesOnly;
+
+  return (
+    <div className="max-w-[1600px] mx-auto px-6 sm:px-8 py-8">
+      {/* Top Page Heading & Clean Multi-Tier Filter Architecture */}
+      <div className="flex flex-col gap-5">
+        {/* ROW 1: Title & Personal Collections (Favorites + Saved) */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold text-gray-900 tracking-tight">Templates</h1>
+            <p className="text-sm text-gray-500 mt-0.5">
+              Still and moving designs for LinkedIn, Facebook, X and blog covers.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Favorites Filter */}
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('library');
+                setFavoritesOnly(prev => !prev);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                viewMode === 'library' && favoritesOnly
+                  ? 'bg-rose-50 border-rose-200 text-rose-700'
+                  : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              <Heart
+                className="w-3.5 h-3.5"
+                fill={viewMode === 'library' && favoritesOnly ? 'currentColor' : 'none'}
+                strokeWidth={1.75}
+              />
+              <span>Favorites</span>
+              <span className="tabular-nums text-[11px] opacity-70">{favorites.length}</span>
+            </button>
+
+            {/* Saved Designs Switch */}
+            <button
+              type="button"
+              onClick={() => setViewMode(prev => (prev === 'saved' ? 'library' : 'saved'))}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                viewMode === 'saved'
+                  ? 'bg-blue-50 border-blue-200 text-blue-700'
+                  : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              <Bookmark className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span>Saved</span>
+              <span className="tabular-nums text-[11px] opacity-70">{savedDesigns.length}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* ROW 2: Balanced Filter Toolbar — Type | Search | Aspect Ratio */}
+        <div className="flex flex-col lg:flex-row lg:items-center gap-3 pt-1">
+          {/* Template Type Segmented Switch */}
+          <div className="inline-flex items-center bg-white border border-gray-200 rounded-lg p-0.5 self-start shrink-0">
+            {(
+              [
+                { id: 'all', label: 'All Templates', count: typeCounts.all },
+                { id: 'static', label: 'Static', count: typeCounts.static },
+                { id: 'animated', label: 'Animated', count: typeCounts.animated },
+              ] as const
+            ).map(tab => {
+              const active = activeType === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setViewMode('library');
+                    setActiveType(tab.id);
+                    if (tab.id === 'animated') setActiveCategory('All');
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors ${
+                    active
+                      ? 'bg-gray-900 text-white'
+                      : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span className={`tabular-nums text-[10px] ${active ? 'text-gray-300' : 'text-gray-400'}`}>
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Search Input */}
+          <div className="relative flex-1 max-w-md">
+            <Search
+              className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              strokeWidth={1.75}
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              placeholder="Search templates..."
+              className="w-full pl-9 pr-8 py-1.5 text-sm bg-white border border-gray-200 rounded-lg text-gray-900 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Aspect Ratio Segmented Filter */}
+          <div className="inline-flex items-center bg-white border border-gray-200 rounded-lg p-0.5 self-start lg:ml-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveFormat('all')}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md ${
+                activeFormat === 'all'
+                  ? 'bg-gray-900 text-white'
+                  : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+              }`}
+            >
+              All sizes
+            </button>
+            {FORMAT_ORDER.map(fmt => {
+              const spec = FORMAT_SPECS[fmt];
+              const active = activeFormat === fmt;
+              return (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => setActiveFormat(fmt)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md ${
+                    active
+                      ? 'bg-gray-900 text-white'
+                      : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                  }`}
+                  title={`${spec.label} (${spec.width} × ${spec.height})`}
+                >
+                  {spec.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ROW 3: Clean, Non-Overflowing Category Filter Pills (hides 0-count categories) */}
+        {viewMode === 'library' && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-gray-200/70">
+            {(['All', ...TEMPLATE_CATEGORIES] as const)
+              .filter(cat => cat === 'All' || (categoryCounts[cat] || 0) > 0)
+              .map(cat => {
+                const active = activeCategory === cat;
+                const displayLabel = cat === 'All' ? 'All' : CATEGORY_SHORT_LABEL[cat];
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setActiveCategory(cat)}
+                    title={cat}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-gray-900 text-white'
+                        : 'bg-transparent text-gray-600 hover:bg-gray-200/70 hover:text-gray-900'
+                    }`}
+                  >
+                    {displayLabel}
+                    <span
+                      className={`ml-1.5 tabular-nums text-[11px] ${
+                        active ? 'text-gray-300' : 'text-gray-400'
+                      }`}
+                    >
+                      {categoryCounts[cat] || 0}
+                    </span>
+                  </button>
+                );
+              })}
+          </div>
+        )}
+      </div>
+
+      {/* Subtle Results Count Bar */}
+      <div className="mt-6 mb-5 flex items-center justify-between text-xs text-gray-500">
+        <div>
+          {viewMode === 'saved' ? (
+            <span>
+              <strong className="font-semibold text-gray-800 tabular-nums">{filteredSavedDesigns.length}</strong>{' '}
+              saved {filteredSavedDesigns.length === 1 ? 'design' : 'designs'}
+            </span>
+          ) : (
+            <span>
+              Showing{' '}
+              <strong className="font-semibold text-gray-800 tabular-nums">{filteredTemplates.length}</strong>{' '}
+              of <span className="tabular-nums">{templates.length}</span> templates
+            </span>
+          )}
+        </div>
+        {viewMode === 'library' && hasActiveFilters && (
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="text-blue-600 hover:text-blue-700 font-medium"
+          >
+            Reset filters
+          </button>
+        )}
+        {viewMode === 'saved' && (
+          <button
+            type="button"
+            onClick={() => setViewMode('library')}
+            className="text-blue-600 hover:text-blue-700 font-medium"
+          >
+            ← Back to all {templates.length} templates
+          </button>
+        )}
+      </div>
+
+      {/* SAVED DESIGNS GALLERY */}
+      {viewMode === 'saved' ? (
+        filteredSavedDesigns.length === 0 ? (
+          <div className="py-24 text-center">
+            <Bookmark className="w-8 h-8 text-gray-300 mx-auto mb-3" strokeWidth={1.5} />
+            <p className="text-sm font-medium text-gray-700">No saved templates yet</p>
+            <p className="text-xs text-gray-500 mt-1">
+              Customize any template and click Save to keep reusable brand variations here.
+            </p>
+            <button
+              type="button"
+              onClick={() => setViewMode('library')}
+              className="mt-5 px-4 py-2 rounded-lg bg-gray-900 text-white text-xs font-medium hover:bg-gray-800 transition-colors"
+            >
+              Browse Templates
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-7 gap-y-9">
+            {filteredSavedDesigns.map(design => {
+              const tpl = getTemplateById(design.templateId);
+              if (!tpl) return null;
+              const spec = FORMAT_SPECS[design.format];
+              return (
+                <div key={design.id} className="group flex flex-col">
+                  <div className="relative aspect-square rounded-xl bg-[#eef0f3] p-4 flex items-center justify-center overflow-hidden transition-all duration-300 group-hover:bg-[#e5e8ed]">
+                    <div className="w-full h-full flex items-center justify-center transition-transform duration-300 group-hover:scale-[1.015]">
+                      <TemplateStage
+                        template={tpl}
+                        format={design.format}
+                        content={design.content}
+                        fitMode="contain"
+                      />
+                    </div>
+
+                    {/* Hover actions */}
+                    <div className="absolute inset-0 bg-gray-950/45 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center gap-2.5 p-4">
+                      <button
+                        type="button"
+                        onClick={() => onOpenSavedDesign(design)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white text-gray-900 text-xs font-semibold shadow-sm hover:bg-gray-100 transition-colors"
+                      >
+                        <span>Edit Saved</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSavedDesign(design.id)}
+                        className="p-2 rounded-lg bg-white/15 hover:bg-rose-600 text-white backdrop-blur-xs transition-colors"
+                        title="Delete saved template"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex items-baseline justify-between gap-2 px-0.5">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-medium text-gray-900 truncate">{design.name}</h3>
+                      <p className="text-xs text-gray-500 mt-0.5">
+                        {spec.label} · {spec.width} × {spec.height}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : filteredTemplates.length === 0 ? (
+        /* EMPTY FILTER STATE */
+        <div className="py-24 text-center">
+          <p className="text-sm font-medium text-gray-700">No templates match your filters</p>
+          <p className="text-xs text-gray-500 mt-1">
+            Try clearing your search or switching aspect ratio filters.
+          </p>
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="mt-5 px-4 py-2 rounded-lg bg-gray-900 text-white text-xs font-medium hover:bg-gray-800 transition-colors"
+          >
+            Show all {templates.length} templates
+          </button>
+        </div>
+      ) : (
+        /* MAIN VISUALLY FOCUSED TEMPLATE GALLERY */
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-7 gap-y-9">
+          {filteredTemplates.map(template => {
+            const previewFormat: TemplateFormat =
+              activeFormat !== 'all' && template.supportedFormats.includes(activeFormat)
+                ? activeFormat
+                : template.defaultFormat;
+            const isFav = favorites.includes(template.id);
+            const isAnimated = template.templateType === 'animated' && Boolean(template.animation);
+            const formatsText = template.supportedFormats
+              .map(f => FORMAT_SPECS[f].shortLabel)
+              .join(' · ');
+
+            return (
+              <div
+                key={template.id}
+                className="group flex flex-col"
+                onMouseEnter={() => {
+                  if (isAnimated) setHoveredId(template.id);
+                }}
+                onMouseLeave={() => {
+                  if (hoveredId === template.id) setHoveredId(null);
+                }}
+              >
+                {/* Pure visual preview stage — no card borders or clutter */}
+                <div className="relative aspect-square rounded-xl bg-[#eef0f3] p-4 flex items-center justify-center overflow-hidden transition-colors duration-300 group-hover:bg-[#e4e7ec]">
+                  <div className="w-full h-full flex items-center justify-center transition-transform duration-300 group-hover:scale-[1.015]">
+                    <TemplateStage
+                      template={template}
+                      format={previewFormat}
+                      content={template.defaultContent}
+                      fitMode="contain"
+                      isHovered={hoveredId === template.id}
+                    />
+                  </div>
+
+                  {/* Subtle Favorite Button */}
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      onToggleFavorite(template.id);
+                    }}
+                    aria-label={isFav ? 'Remove from favorites' : 'Add to favorites'}
+                    className={`absolute top-3 right-3 z-20 p-2 rounded-full transition-all duration-200 ${
+                      isFav
+                        ? 'bg-white/95 text-rose-600 shadow-xs opacity-100'
+                        : 'bg-gray-950/40 text-white hover:bg-white hover:text-rose-600 opacity-0 group-hover:opacity-100'
+                    }`}
+                  >
+                    <Heart
+                      className="w-3.5 h-3.5"
+                      fill={isFav ? 'currentColor' : 'none'}
+                      strokeWidth={2}
+                    />
+                  </button>
+
+                  {/* Hover Action Veil: Preview & Use Template */}
+                  <div className="absolute inset-0 z-10 bg-gray-950/45 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center gap-2.5 p-4">
+                    <button
+                      type="button"
+                      onClick={() => onPreview(template, previewFormat)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/95 hover:bg-white text-gray-900 text-xs font-medium shadow-sm transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      <span>Preview</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUseTemplate(template, previewFormat)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors"
+                    >
+                      <span>Use Template</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Minimal Gallery Metadata: Name + Supported Format */}
+                <div className="mt-3 px-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-medium text-gray-900 tracking-tight truncate">
+                      {template.name}
+                    </h3>
+                    {isAnimated && template.animation && (
+                      <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-blue-600">
+                        Motion · {template.animation.duration}s
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-gray-500 mt-0.5 truncate">{formatsText}</p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

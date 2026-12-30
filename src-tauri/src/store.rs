@@ -498,18 +498,15 @@ fn template_asset_path(app: &AppHandle, file: &str) -> Result<PathBuf, String> {
     Ok(template_assets_dir(app)?.join(file))
 }
 
-/// The added backgrounds ("bg-…"), newest first.
-pub fn list_template_backgrounds(app: &AppHandle) -> Result<Vec<String>, String> {
-    let entries = fs::read_dir(template_assets_dir(app)?).map_err(|e| format!("Couldn't read the template pictures: {e}"))?;
-    let mut files: Vec<String> =
-        entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|file| file.starts_with("bg-")).collect();
-    files.sort_by(|a, b| b.cmp(a));
-    Ok(files)
-}
-
-/// Saves a background ("bg") or another picture ("img") and returns its file name.
-pub fn save_template_asset(app: &AppHandle, background: bool, picture: &image::Picture, now: u64) -> Result<String, String> {
-    let file = format!("{}-{now}.{}", if background { "bg" } else { "img" }, picture.extension);
+/// Saves a picture used in a template and returns its file name.
+pub fn save_template_asset(app: &AppHandle, picture: &image::Picture, now: u64) -> Result<String, String> {
+    let name = |number: u64| format!("img-{number}.{}", picture.extension);
+    // Two pictures of one design can be saved within the same millisecond.
+    let mut number = now;
+    while template_asset_path(app, &name(number))?.exists() {
+        number += 1;
+    }
+    let file = name(number);
     fs::write(template_asset_path(app, &file)?, &picture.bytes).map_err(|e| format!("Couldn't save the picture: {e}"))?;
     Ok(file)
 }
@@ -522,10 +519,6 @@ pub fn read_template_asset(app: &AppHandle, file: &str) -> Result<Option<String>
     }
     let bytes = fs::read(&path).map_err(|e| format!("Couldn't read the picture: {e}"))?;
     Ok(Some(image::to_data_url(&bytes, path.extension().and_then(|ext| ext.to_str()).unwrap_or("png"))))
-}
-
-pub fn delete_template_asset(app: &AppHandle, file: &str) -> Result<(), String> {
-    fs::remove_file(template_asset_path(app, file)?).map_err(|e| format!("Couldn't delete the picture: {e}"))
 }
 
 /// Best effort: a leftover file only costs disk space.

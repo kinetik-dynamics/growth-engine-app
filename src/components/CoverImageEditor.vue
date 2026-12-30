@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { api, errorMessage } from "../api";
+import { authorName, type CoverDesign } from "../coverDesign";
 import type { IdeaImages } from "../ideaImages";
-import TemplateButtons from "./design/TemplateButtons.vue";
 import Icon from "./Icon.vue";
+import ReactIsland from "./ReactIsland.vue";
 
-/** The cover image's preview, its upload/generate/remove buttons and its prompt. */
+/** The cover image: from a template, a file, or drawn from its prompt. */
 const props = defineProps<{
   images: IdeaImages;
   /** What a template's texts are written from. */
   post: { title: string; text: string };
+  /** The platform the cover should suit. */
+  platform: string;
   /** Shows the prompt as plain text instead of a field. */
   readonlyPrompt?: boolean;
   /** Runs before an image is generated, to save the prompt. */
@@ -29,6 +33,45 @@ async function onPicked(event: Event) {
   const file = input.files?.[0];
   input.value = "";
   if (file) await props.images.upload(file);
+}
+
+/* Templates */
+const mode = ref<"" | "pick" | "edit">("");
+const design = computed(() => props.images.designFor(null));
+const templates = computed(() => ({
+  post: { id: props.images.ideaId, ...props.post },
+  platform: props.platform,
+  authorName: authorName.value,
+  design: design.value,
+  mode: mode.value,
+  onMode: (next: typeof mode.value) => (mode.value = next),
+  recommend: true,
+  onApply: (image: string, made: CoverDesign) => props.images.applyDesign(image, made, null),
+}));
+
+const savedTemplate = ref(false);
+
+/** Keeps the cover's design under Saved on the Templates page. */
+async function saveTemplate() {
+  if (!design.value) return;
+  try {
+    await api.saveCoverTemplate(null, design.value.templateName, design.value);
+    savedTemplate.value = true;
+    window.setTimeout(() => (savedTemplate.value = false), 2000);
+  } catch (caught) {
+    props.images.error = errorMessage(caught);
+  }
+}
+
+async function download() {
+  const image = props.images.cover;
+  if (!image) return;
+  const extension = image.slice("data:image/".length, image.indexOf(";")).replace("jpeg", "jpg");
+  try {
+    await api.saveMedia(`cover.${extension}`, image);
+  } catch (caught) {
+    props.images.error = errorMessage(caught);
+  }
 }
 
 async function copyPrompt() {
@@ -53,35 +96,28 @@ async function copyPrompt() {
       aria-hidden="true"
       @change="onPicked"
     />
-    <div v-if="images.cover" class="ci-preview" :class="{ busy: images.busy !== '' }">
-      <img :src="images.cover" alt="Cover image" />
+    <div class="ci-modes">
+      <button type="button" class="wp-btn" :disabled="images.busy !== ''" @click="pick"><Icon name="upload" :size="14" /> {{ images.busy === "uploading" ? "Uploading…" : "Upload image" }}</button>
+      <button type="button" class="wp-btn wp-btn-primary" :disabled="images.busy !== ''" @click="mode = 'pick'"><Icon name="layoutDashboard" :size="14" /> Use template</button>
+      <button type="button" class="wp-btn" :class="{ 'ci-mode-on': !images.cover }" :aria-pressed="!images.cover" :disabled="images.busy !== ''" @click="images.cover && images.removeCover()">
+        <Icon name="x" :size="14" /> No image
+      </button>
     </div>
-    <button v-else type="button" class="ci-empty" :disabled="images.busy !== ''" @click="pick">
-      <span v-if="images.busy" class="spinner"></span>
-      <Icon v-else name="image" :size="28" />
-      <b>{{ images.busy === "generating" ? "Drawing the image…" : images.busy === "uploading" ? "Uploading…" : "No cover image yet" }}</b>
-      <span>Use a template, upload one, or generate it from the prompt below.</span>
-    </button>
 
-    <div class="ci-actions">
-      <TemplateButtons :images="images" :post="post" />
-      <button type="button" class="wp-btn" :disabled="images.busy !== ''" @click="pick">
-        <Icon name="upload" :size="14" /> {{ images.cover ? "Replace image" : "Upload image" }}
-      </button>
-      <button
-        type="button"
-        class="wp-btn"
-        :disabled="images.busy !== '' || !images.apiReady || !prompt.trim()"
-        :title="!images.apiReady ? 'Add an image API key in Settings > Image API first' : !prompt.trim() ? 'Write an image prompt first' : 'Draw a new image from the prompt'"
-        @click="images.generate(prompt, beforeGenerate)"
-      >
-        <span v-if="images.busy === 'generating'" class="spinner" style="width: 13px; height: 13px; border-width: 1.5px"></span>
-        <Icon v-else name="sparkles" :size="14" />
-        {{ images.busy === "generating" ? "Generating…" : images.cover ? "Regenerate" : "Generate" }}
-      </button>
-      <button v-if="images.cover" type="button" class="wp-btn wp-btn-danger-ghost" :disabled="images.busy !== ''" @click="images.removeCover()">
-        <Icon name="trash" :size="14" /> Remove
-      </button>
+    <ReactIsland name="PostTemplates" :with="templates"><div class="skeleton" style="height: 220px"></div></ReactIsland>
+
+    <div v-if="images.cover" class="ci-card" :class="{ busy: images.busy !== '' }">
+      <div class="ci-card-image"><img :src="images.cover" alt="Cover image" /></div>
+      <div class="ci-card-body">
+        <b>{{ design ? design.templateName : "Cover image" }}</b>
+        <p class="wp-muted">{{ design ? "Made from a template. Edit it to change its words, pictures or colours." : "Goes out with the post." }}</p>
+        <div class="ci-actions">
+          <button v-if="design" type="button" class="wp-btn" :disabled="images.busy !== ''" @click="mode = 'edit'"><Icon name="pencil" :size="14" /> Edit</button>
+          <button type="button" class="wp-btn" :disabled="images.busy !== ''" @click="download"><Icon name="download" :size="14" /> Download</button>
+          <button v-if="design" type="button" class="wp-btn" @click="saveTemplate"><Icon :name="savedTemplate ? 'check' : 'bookmark'" :size="14" /> {{ savedTemplate ? "Saved" : "Save template" }}</button>
+          <button type="button" class="wp-btn wp-btn-danger-ghost" :disabled="images.busy !== ''" @click="images.removeCover()"><Icon name="trash" :size="14" /> Remove</button>
+        </div>
+      </div>
     </div>
 
     <div v-if="images.error" class="wp-alert wp-alert-error" role="alert">
@@ -90,10 +126,21 @@ async function copyPrompt() {
 
     <component :is="readonlyPrompt ? 'div' : 'label'" class="wp-field">
       <span class="ci-prompt-label">
-        Image prompt
-        <button type="button" class="wp-link" :disabled="!prompt.trim()" @click.prevent="copyPrompt">
-          <Icon :name="promptCopied ? 'check' : 'copy'" :size="12" /> {{ promptCopied ? "Copied" : "Copy" }}
-        </button>
+        Or draw one from a prompt
+        <span class="ci-prompt-tools">
+          <button type="button" class="wp-link" :disabled="!prompt.trim()" @click.prevent="copyPrompt">
+            <Icon :name="promptCopied ? 'check' : 'copy'" :size="12" /> {{ promptCopied ? "Copied" : "Copy" }}
+          </button>
+          <button
+            v-if="images.apiReady"
+            type="button"
+            class="wp-link"
+            :disabled="images.busy !== '' || !prompt.trim()"
+            @click.prevent="images.generate(prompt, beforeGenerate)"
+          >
+            <Icon name="sparkles" :size="12" /> {{ images.busy === "generating" ? "Drawing…" : images.cover ? "Replace with a drawing" : "Draw image" }}
+          </button>
+        </span>
       </span>
       <template v-if="readonlyPrompt">
         <p v-if="prompt.trim()" class="io-prompt">{{ prompt }}</p>

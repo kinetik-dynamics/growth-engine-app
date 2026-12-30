@@ -8,7 +8,7 @@ import Icon from "../components/Icon.vue";
 import ChannelAvatar from "../components/ChannelAvatar.vue";
 import SectionCard from "../components/SectionCard.vue";
 import ChannelPicker from "../components/ChannelPicker.vue";
-import TemplateDialog from "../components/design/TemplateDialog.vue";
+import BulkCoverDialog from "../components/BulkCoverDialog.vue";
 import PostEditModal, { type PostEdit } from "../components/PostEditModal.vue";
 
 const props = defineProps<{ ideas: Idea[]; session: Session }>();
@@ -82,6 +82,11 @@ const usedIds = computed(() => channels.value.filter((c) => items.value.some((it
 const everyRowIds = computed(() =>
   items.value.length ? channels.value.filter((c) => items.value.every((item) => channelsOf(item.idea.id).includes(c.id))).map((c) => c.id) : [],
 );
+/** The platform most of the posts go to: covers for all of them are made to suit it. */
+const mainPlatform = computed(() => {
+  const count = (channel: ComposerChannel) => items.value.filter((item) => channelsOf(item.idea.id).includes(channel.id)).length;
+  return [...channels.value].sort((a, b) => count(b) - count(a))[0]?.platform ?? "";
+});
 const postCount = computed(() => items.value.reduce((sum, item) => sum + channelsOf(item.idea.id).length, 0));
 const missingChannel = computed(() => items.value.some((item) => !channelsOf(item.idea.id).length));
 const canSubmit = computed(() => postCount.value > 0 && items.value.length > 0 && busy.value === "" && !loading.value);
@@ -379,9 +384,10 @@ function openConnections() {
       </main>
     </div>
 
-    <TemplateDialog
+    <BulkCoverDialog
       v-if="makingCovers"
       :posts="items.map(({ idea, text }) => ({ id: idea.id, title: idea.title, text, hasCover: !!idea.imageFile }))"
+      :platform="mainPlatform"
       @close="makingCovers = false"
       @saved="onIdeaSaved"
     />
