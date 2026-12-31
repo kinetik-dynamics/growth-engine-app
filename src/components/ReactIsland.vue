@@ -17,6 +17,8 @@ watch(() => props.with, (next) => screen?.render(next));
 onMounted(async () => {
   try {
     const templates = await import("../cover-templates");
+    // One that can't be read is reported by the screen itself, next to the built-in templates.
+    await templates.loadCustomTemplates().catch(() => {});
     if (gone) return;
     screen = templates.mount(host.value!, props.name);
     screen.render(props.with);

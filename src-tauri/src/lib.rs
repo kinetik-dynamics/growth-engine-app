@@ -527,6 +527,38 @@ fn delete_cover_template(app: AppHandle, id: String) -> Result<Vec<db::CoverTemp
 }
 
 #[tauri::command]
+fn list_custom_templates(app: AppHandle) -> Result<Vec<db::CustomTemplate>, String> {
+    db::list_custom_templates(&store::database(&app)?)
+}
+
+/// Pictures inside the file are text too, so this leaves room for a few.
+const MAX_TEMPLATE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Keeps an HTML file as a new template. The UI has checked what is in it.
+#[tauri::command]
+fn add_custom_template(app: AppHandle, name: String, category: String, html: String) -> Result<Vec<db::CustomTemplate>, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the template a name.".into());
+    }
+    if html.len() > MAX_TEMPLATE_BYTES {
+        return Err("The file is larger than 8 MB. Use smaller pictures in it.".into());
+    }
+    let now = now_ms();
+    let conn = store::database(&app)?;
+    let template = db::CustomTemplate { id: format!("custom-{now}"), name: name.into(), category, html, created_at: now };
+    db::add_custom_template(&conn, &template)?;
+    db::list_custom_templates(&conn)
+}
+
+#[tauri::command]
+fn delete_custom_template(app: AppHandle, id: String) -> Result<Vec<db::CustomTemplate>, String> {
+    let mut conn = store::database(&app)?;
+    db::delete_custom_template(&mut conn, &id)?;
+    db::list_custom_templates(&conn)
+}
+
+#[tauri::command]
 fn template_asset(app: AppHandle, file: String) -> Result<Option<String>, String> {
     store::read_template_asset(&app, &file)
 }
@@ -2667,6 +2699,9 @@ pub fn run() {
             list_cover_templates,
             save_cover_template,
             delete_cover_template,
+            list_custom_templates,
+            add_custom_template,
+            delete_custom_template,
             template_asset,
             add_template_asset,
             save_media,

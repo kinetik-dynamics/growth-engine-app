@@ -7,6 +7,8 @@ import {
   Trash2,
   X,
   ArrowUpRight,
+  FolderHeart,
+  Plus,
 } from 'lucide-react';
 import {
   FORMAT_ORDER,
@@ -29,6 +31,9 @@ interface TemplateLibraryProps {
   onUseTemplate: (template: TemplateDefinition, format: TemplateFormat) => void;
   onOpenSavedDesign: (design: SavedTemplateDesign) => void;
   onDeleteSavedDesign: (designId: string) => void;
+  onAddTemplate: () => void;
+  /** Only for templates the user added. */
+  onDeleteTemplate: (template: TemplateDefinition) => void;
 }
 
 const CATEGORY_SHORT_LABEL: Record<TemplateCategory, string> = {
@@ -53,12 +58,15 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
   onUseTemplate,
   onOpenSavedDesign,
   onDeleteSavedDesign,
+  onAddTemplate,
+  onDeleteTemplate,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeType, setActiveType] = useState<'all' | 'static' | 'animated'>('all');
   const [activeCategory, setActiveCategory] = useState<TemplateCategory | 'All'>('All');
   const [activeFormat, setActiveFormat] = useState<TemplateFormat | 'all'>('all');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [mineOnly, setMineOnly] = useState(false);
   const [viewMode, setViewMode] = useState<'library' | 'saved'>('library');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
@@ -89,6 +97,7 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
       const kind = t.templateType === 'animated' ? 'animated' : 'static';
       if (activeType !== 'all' && kind !== activeType) return false;
       if (favoritesOnly && !favorites.includes(t.id)) return false;
+      if (mineOnly && !t.custom) return false;
       if (activeCategory !== 'All' && t.category !== activeCategory) return false;
       if (activeFormat !== 'all' && !t.supportedFormats.includes(activeFormat)) return false;
       if (q) {
@@ -106,7 +115,7 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
       }
       return true;
     });
-  }, [templates, searchQuery, activeType, activeCategory, activeFormat, favoritesOnly, favorites]);
+  }, [templates, searchQuery, activeType, activeCategory, activeFormat, favoritesOnly, favorites, mineOnly]);
 
   const filteredSavedDesigns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -127,6 +136,7 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
     setActiveCategory('All');
     setActiveFormat('all');
     setFavoritesOnly(false);
+    setMineOnly(false);
   };
 
   const hasActiveFilters =
@@ -134,7 +144,8 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
     activeType !== 'all' ||
     activeCategory !== 'All' ||
     activeFormat !== 'all' ||
-    favoritesOnly;
+    favoritesOnly ||
+    mineOnly;
 
   return (
     <div className="max-w-[1600px] mx-auto px-6 sm:px-8 py-8">
@@ -149,7 +160,26 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Templates the user added */}
+            <button
+              type="button"
+              aria-pressed={viewMode === 'library' && mineOnly}
+              onClick={() => {
+                setMineOnly(viewMode === 'saved' || !mineOnly);
+                setViewMode('library');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                viewMode === 'library' && mineOnly
+                  ? 'bg-blue-50 border-blue-200 text-blue-700'
+                  : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              <FolderHeart className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span>My templates</span>
+              <span className="tabular-nums text-[11px] opacity-70">{templates.filter(t => t.custom).length}</span>
+            </button>
+
             {/* Favorites Filter */}
             <button
               type="button"
@@ -185,6 +215,15 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
               <Bookmark className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span>Saved</span>
               <span className="tabular-nums text-[11px] opacity-70">{savedDesigns.length}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onAddTemplate}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-blue-600 bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" strokeWidth={2} />
+              <span>Add new</span>
             </button>
           </div>
         </div>
@@ -428,9 +467,13 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
       ) : filteredTemplates.length === 0 ? (
         /* EMPTY FILTER STATE */
         <div className="py-24 text-center">
-          <p className="text-sm font-medium text-gray-700">No templates match your filters</p>
+          <p className="text-sm font-medium text-gray-700">
+            {mineOnly && !templates.some(t => t.custom) ? "You haven't added a template yet" : 'No templates match your filters'}
+          </p>
           <p className="text-xs text-gray-500 mt-1">
-            Try clearing your search or switching aspect ratio filters.
+            {mineOnly && !templates.some(t => t.custom)
+              ? 'Click Add new to add one from an HTML file.'
+              : 'Try clearing your search or switching aspect ratio filters.'}
           </p>
           <button
             type="button"
@@ -497,6 +540,18 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
                       strokeWidth={2}
                     />
                   </button>
+
+                  {template.custom && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteTemplate(template)}
+                      aria-label={`Delete ${template.name}`}
+                      title="Delete template"
+                      className="absolute top-3 left-3 z-20 p-2 rounded-full bg-gray-950/40 text-white hover:bg-rose-600 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all duration-200"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" strokeWidth={2} />
+                    </button>
+                  )}
 
                   {/* Hover Action Veil: Preview & Use Template */}
                   <div className="absolute inset-0 z-10 bg-gray-950/45 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center gap-2.5 p-4">

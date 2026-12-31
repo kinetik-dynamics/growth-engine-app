@@ -13,3 +13,13 @@ To add a template, export a `TemplateDefinition` and list it in
 `templates/registry.ts`. Its pictures go in `public/photos*`. Use the
 `tpl-font-*` classes or the family names in `utils/fonts.ts`: those fonts ship
 with the app and are embedded in the finished picture.
+
+## Templates added as HTML files
+
+"Add new" on the Templates page keeps an HTML file in the `custom_templates`
+table. `utils/htmlTemplate.tsx` turns it into a `TemplateDefinition`, so the
+gallery, the pickers and the export treat it like any other template.
+`sample-template.html` documents the format and is what "Download sample" saves.
+
+These files come from anywhere: scripts, links to the internet and CSS that
+reaches outside the picture are taken out each time a file is read.

@@ -4,7 +4,7 @@ import type { CoverPost } from '../../api';
 import type { CoverDesign } from '../../coverDesign';
 import { platformSpec } from '../channels';
 import { TemplateStage } from '../templates/TemplateStage';
-import { TEMPLATE_REGISTRY, getTemplateById } from '../templates/registry';
+import { getTemplateById, useTemplates } from '../templates/registry';
 import { FORMAT_SPECS, type AnimatedOutputFormat, type TemplateContent, type TemplateDefinition, type TemplateFormat } from '../templates/types';
 import { unpack, withAuthor } from '../utils/covers';
 import { buildPrefilledContentForPost, recommendTemplatesForPost } from '../utils/recommendTemplates';
@@ -38,6 +38,7 @@ interface Session {
 /** Everything around a template for one post: recommendations, the picker and the customizer. */
 export const PostTemplates: React.FC<PostTemplatesProps> = ({ post, platform, authorName, design, mode, onMode, recommend, onApply }) => {
   const library = useLibrary();
+  const templates = useTemplates();
   const [session, setSession] = useState<Session | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const spec = platformSpec(platform);
@@ -45,8 +46,8 @@ export const PostTemplates: React.FC<PostTemplatesProps> = ({ post, platform, au
   const title = useDeferredValue(post.title);
   const text = useDeferredValue(post.text);
   const recommended = useMemo(
-    () => (recommend ? recommendTemplatesForPost({ title, text, authorName }, platform, TEMPLATE_REGISTRY, 3) : []),
-    [recommend, title, text, authorName, platform]
+    () => (recommend ? recommendTemplatesForPost({ title, text, authorName }, platform, templates, 3) : []),
+    [recommend, title, text, authorName, platform, templates]
   );
 
   const start = (template: TemplateDefinition, format: TemplateFormat, own?: TemplateContent) => {
@@ -131,7 +132,7 @@ export const PostTemplates: React.FC<PostTemplatesProps> = ({ post, platform, au
         <Overlay>
           <TemplatePickerModal
             isOpen
-            templates={TEMPLATE_REGISTRY}
+            templates={templates}
             favorites={library.favorites}
             savedDesigns={library.savedDesigns}
             platform={platform}

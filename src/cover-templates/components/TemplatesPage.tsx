@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
-import { TEMPLATE_REGISTRY, getTemplateById } from '../templates/registry';
+import { errorMessage } from '../../api';
+import { getTemplateById, useTemplates } from '../templates/registry';
 import type { SavedTemplateDesign, TemplateDefinition, TemplateFormat } from '../templates/types';
+import { deleteCustomTemplate } from '../utils/customTemplates';
 import { useLibrary } from '../utils/useLibrary';
+import { AddTemplateModal } from './AddTemplateModal';
 import { Overlay } from './Overlay';
 import { TemplateCustomizer } from './TemplateCustomizer';
 import { TemplateLibrary } from './TemplateLibrary';
@@ -16,6 +19,9 @@ interface Opened {
 /** The Templates page: the gallery, a large preview, and the customizer. */
 export const TemplatesPage: React.FC = () => {
   const library = useLibrary();
+  const templates = useTemplates();
+  const [adding, setAdding] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [preview, setPreview] = useState<Opened | null>(null);
   const [editing, setEditing] = useState<Opened | null>(null);
 
@@ -24,15 +30,30 @@ export const TemplatesPage: React.FC = () => {
     setEditing({ template, format });
   };
 
+  const remove = async (template: TemplateDefinition) => {
+    const saved = library.savedDesigns.filter(design => design.templateId === template.id).length;
+    const also = saved ? ` ${saved === 1 ? 'The saved design' : `The ${saved} saved designs`} made from it will be deleted too.` : '';
+    if (!window.confirm(`Delete the template "${template.name}"?${also} Covers you already made stay.`)) return;
+    setDeleteError('');
+    try {
+      await deleteCustomTemplate(template.id);
+      if (library.favorites.includes(template.id)) library.toggleFavorite(template.id);
+      library.reload();
+    } catch (err) {
+      setDeleteError(errorMessage(err));
+    }
+  };
+
+  const error = deleteError || library.error;
   return (
     <>
-      {library.error && (
+      {error && (
         <div role="alert" className="mx-8 mt-6 px-4 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
-          {library.error}
+          {error}
         </div>
       )}
       <TemplateLibrary
-        templates={TEMPLATE_REGISTRY}
+        templates={templates}
         favorites={library.favorites}
         savedDesigns={library.savedDesigns}
         onToggleFavorite={library.toggleFavorite}
@@ -43,7 +64,14 @@ export const TemplatesPage: React.FC = () => {
           if (template) setEditing({ template, format: saved.format, saved });
         }}
         onDeleteSavedDesign={library.deleteDesign}
+        onAddTemplate={() => setAdding(true)}
+        onDeleteTemplate={remove}
       />
+      {adding && (
+        <Overlay>
+          <AddTemplateModal onClose={() => setAdding(false)} />
+        </Overlay>
+      )}
       {preview && (
         <Overlay>
           <TemplatePreviewModal

@@ -1,5 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import type { CoverDesign, SavedCoverTemplate } from "./coverDesign";
+import type { CoverDesign, CustomTemplate, SavedCoverTemplate } from "./coverDesign";
 
 export interface Session {
   baseUrl: string;
@@ -891,6 +891,11 @@ export const api = {
   /** A null id, or one that doesn't exist yet, creates a template. */
   saveCoverTemplate: (id: string | null, name: string, design: CoverDesign) => invoke<SavedCoverTemplate[]>("save_cover_template", { id, name, design }),
   deleteCoverTemplate: (id: string) => invoke<SavedCoverTemplate[]>("delete_cover_template", { id }),
+  /** The templates the user added as HTML files, newest first. */
+  listCustomTemplates: () => invoke<CustomTemplate[]>("list_custom_templates"),
+  addCustomTemplate: (name: string, category: string, html: string) => invoke<CustomTemplate[]>("add_custom_template", { name, category, html }),
+  /** Also deletes the saved designs made from it. */
+  deleteCustomTemplate: (id: string) => invoke<CustomTemplate[]>("delete_custom_template", { id }),
   templateAsset: (file: string) => invoke<string | null>("template_asset", { file }),
   addTemplateAsset: (dataUrl: string) => invoke<string>("add_template_asset", { dataUrl }),
   /** Asks where to save a picture or video; null when cancelled. */

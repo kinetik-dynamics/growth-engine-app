@@ -33,6 +33,7 @@
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-process": "^2",
     "@tauri-apps/plugin-updater": "^2",
+    "dompurify": "^3.5.2",
     "gifenc": "^1.0.3",
     "gsap": "^3.15.1",
     "html-to-image": "^2.3.86",

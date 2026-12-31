@@ -396,6 +396,13 @@ CREATE TABLE IF NOT EXISTS cover_templates (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS custom_templates (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    category   TEXT NOT NULL,
+    html       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
 ";
 
 const IDEA_COLUMNS: &str = "id, title, short_notes, pain_addressed, target_keyword, pattern, tag, source, \
@@ -844,6 +851,60 @@ pub fn save_cover_template(conn: &Connection, id: &str, name: &str, design: &Val
 
 pub fn delete_cover_template(conn: &Connection, id: &str) -> Result<(), String> {
     conn.execute("DELETE FROM cover_templates WHERE id = ?1", [id]).map(|_| ()).map_err(describe)
+}
+
+/// A template the user added as an HTML file. The UI reads and draws `html`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomTemplate {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub html: String,
+    pub created_at: u64,
+}
+
+/// The templates the user added, newest first.
+pub fn list_custom_templates(conn: &Connection) -> Result<Vec<CustomTemplate>, String> {
+    let mut statement = conn
+        .prepare("SELECT id, name, category, html, created_at FROM custom_templates ORDER BY created_at DESC, rowid DESC")
+        .map_err(describe)?;
+    let templates = statement
+        .query_map([], |row| {
+            Ok(CustomTemplate {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                category: row.get(2)?,
+                html: row.get(3)?,
+                created_at: row.get::<_, i64>(4)? as u64,
+            })
+        })
+        .map_err(describe)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(describe)?;
+    Ok(templates)
+}
+
+pub fn add_custom_template(conn: &Connection, template: &CustomTemplate) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO custom_templates (id, name, category, html, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![template.id, template.name, template.category, template.html, template.created_at as i64],
+    )
+    .map(|_| ())
+    .map_err(describe)
+}
+
+/// Deletes the template and the saved designs made from it, which can't be drawn without it.
+pub fn delete_custom_template(conn: &mut Connection, id: &str) -> Result<(), String> {
+    let transaction = conn.transaction().map_err(describe)?;
+    transaction
+        .execute(
+            "DELETE FROM cover_templates WHERE CASE WHEN json_valid(design) THEN json_extract(design, '$.templateId') END = ?1",
+            [id],
+        )
+        .map_err(describe)?;
+    transaction.execute("DELETE FROM custom_templates WHERE id = ?1", [id]).map_err(describe)?;
+    transaction.commit().map_err(describe)
 }
 
 /* Idea skills */
@@ -2096,6 +2157,23 @@ mod tests {
 
         delete_cover_template(&conn, "mine").unwrap();
         assert_eq!(list_cover_templates(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn deleting_an_added_template_takes_its_saved_designs_along() {
+        let mut conn = memory_db();
+        for (id, created_at) in [("custom-1", 1), ("custom-2", 2)] {
+            let template = CustomTemplate { id: id.into(), name: id.into(), category: "Quotes".into(), html: "<p>".into(), created_at };
+            add_custom_template(&conn, &template).unwrap();
+        }
+        save_cover_template(&conn, "a", "A", &serde_json::json!({ "templateId": "custom-1" }), 5).unwrap();
+        save_cover_template(&conn, "b", "B", &serde_json::json!({ "templateId": "custom-2" }), 6).unwrap();
+        conn.execute("INSERT INTO cover_templates (id, name, design, created_at, updated_at) VALUES ('c', 'C', 'broken', 7, 7)", []).unwrap();
+        assert_eq!(list_custom_templates(&conn).unwrap()[0].id, "custom-2");
+
+        delete_custom_template(&mut conn, "custom-1").unwrap();
+        assert_eq!(list_custom_templates(&conn).unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["custom-2"]);
+        assert_eq!(list_cover_templates(&conn).unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b"]);
     }
 
     #[test]

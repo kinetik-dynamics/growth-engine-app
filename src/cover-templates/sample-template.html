@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!--
+  A template for Growth Engine. Change it and add it with Templates > Add new.
+
+  - formats: square 1080x1080, portrait 1080x1350, landscape 1200x628, blog 1600x900, vertical 1080x1920.
+    The first one is shown first. "body" is the picture, already at that size.
+  - fields: what can be edited in the app. Types: text, textarea, stat, image, color, toggle, select (with "options").
+    {{key}} puts the value in a text, an attribute or the CSS.
+  - category: Photography-based, Editorial and magazine-style, Conceptual illustrations, Minimal typography,
+    Quotes and thought leadership, Statistics and research, Problem vs. solution, Educational and informational,
+    Promotional and announcements, Personal branding.
+  - "group": "author" fills a field with the person's name. The AI agent writes the other texts.
+  - data-if="key" hides an element when that field is empty or switched off.
+  - [data-format="landscape"] in the CSS changes the layout for one size.
+  - Pictures: data: URLs. Fonts: Inter, DM Sans, Plus Jakarta Sans, Space Grotesk, Oswald, Anton, Archivo Black, Syne,
+    Unbounded, Playfair Display, Fraunces, Bodoni Moda, Cormorant Garamond, Instrument Serif, Caveat, Reenie Beanie,
+    Permanent Marker, IBM Plex Mono. All of them also have Bengali letters, which need a line-height of 1.25 or more.
+  - The "preview" script at the end only fills in the sample values when you open this file in a browser.
+  - Other scripts, animations, @media, @font-face, @import and links to the internet are left out.
+-->
+<script type="application/json" id="template">
+{
+  "name": "Simple headline",
+  "category": "Minimal typography",
+  "tags": ["headline", "simple"],
+  "formats": ["square", "portrait", "landscape", "blog", "vertical"],
+  "fields": [
+    { "key": "badge", "label": "Badge", "type": "text", "maxLength": 24, "default": "New idea" },
+    { "key": "headline", "label": "Headline", "type": "textarea", "maxLength": 80, "default": "Small steps, taken daily, beat big plans" },
+    { "key": "author", "label": "Name", "type": "text", "group": "author", "maxLength": 40, "default": "Your Name" },
+    { "key": "accentColor", "label": "Accent", "type": "color", "default": "#2563eb", "swatches": ["#dc2626", "#059669", "#d97706"] },
+    { "key": "showLine", "label": "Show line", "type": "toggle", "default": true }
+  ]
+}
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { display: flex; flex-direction: column; justify-content: space-between; padding: 90px; background: #f8fafc; color: #0f172a; font-family: "Inter", sans-serif; }
+  .badge { align-self: flex-start; padding: 12px 28px; border-radius: 999px; background: {{accentColor}}; color: #fff; font-size: 28px; font-weight: 600; }
+  h1 { font-family: "Space Grotesk", sans-serif; font-size: 104px; line-height: 1.25; font-weight: 700; }
+  .line { width: 160px; height: 10px; margin-bottom: 32px; background: {{accentColor}}; }
+  .author { font-size: 32px; font-weight: 500; }
+  [data-format="landscape"] { padding: 56px; }
+  [data-format="landscape"] h1 { font-size: 72px; }
+</style>
+</head>
+<body>
+  <div class="badge" data-if="badge">{{badge}}</div>
+  <h1>{{headline}}</h1>
+  <div>
+    <div class="line" data-if="showLine"></div>
+    <div class="author">{{author}}</div>
+  </div>
+
+<!-- Only shows the sample values when this file is opened in a browser. The app leaves it out. -->
+<script id="preview">
+  const settings = JSON.parse(document.getElementById("template").textContent);
+  const values = Object.fromEntries(settings.fields.map((field) => [field.key, String(field.default ?? "")]));
+  const insert = (text) => text.replace(/\{\{\s*([\w-]+)\s*\}\}/g, (all, key) => values[key] ?? all);
+  for (const style of document.querySelectorAll("style")) style.textContent = insert(style.textContent);
+  for (const el of document.body.querySelectorAll("*:not(script)")) {
+    if (el.dataset.if && ["", "false"].includes(values[el.dataset.if])) el.hidden = true;
+    for (const attribute of el.attributes) if (attribute.value.includes("{{")) attribute.value = insert(attribute.value);
+    for (const node of el.childNodes) if (node.nodeType === 3) node.data = insert(node.data);
+  }
+  const fonts = ["Anton", "Caveat:wght@700", "Space+Grotesk:wght@500;700", "Inter:wght@500;600", "Hind+Siliguri:wght@700"];
+  document.head.insertAdjacentHTML("beforeend", `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?${fonts.map((font) => `family=${font}`).join("&")}&display=swap">`);
+  document.body.dataset.format = "square";
+  document.documentElement.style.cssText = "height:100%;display:grid;place-items:center;overflow:hidden;background:#d4d4d8";
+  document.body.style.cssText = "position:relative;width:1080px;height:1080px;overflow:hidden";
+  const fit = () => (document.body.style.zoom = Math.min(innerWidth, innerHeight) / 1130);
+  addEventListener("resize", fit);
+  fit();
+</script>
+</body>
+</html>

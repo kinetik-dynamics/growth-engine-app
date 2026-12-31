@@ -2,6 +2,7 @@ import { api, errorMessage, type CoverField, type CoverPost, type Idea } from ".
 import { isCoverDesign, type CoverDesign, type SavedCoverTemplate } from "../../coverDesign";
 import { getTemplateById } from "../templates/registry";
 import type { TemplateContent, TemplateDefinition } from "../templates/types";
+import { loadCustomTemplates } from "./customTemplates";
 import { matchDefaultCasing } from "./recommendTemplates";
 import { renderCover } from "./renderCover";
 
@@ -117,7 +118,10 @@ const readSaved = (templates: SavedCoverTemplate[]) =>
       .map(async (template) => ({ ...template, design: await unpack(template.design) })),
   );
 
-export const loadSaved = async () => readSaved(await api.listCoverTemplates());
+export async function loadSaved() {
+  await loadCustomTemplates(); // designs made from them are left out otherwise
+  return readSaved(await api.listCoverTemplates());
+}
 export const saveTemplate = async (id: string | null, name: string, design: CoverDesign) => readSaved(await api.saveCoverTemplate(id, name, await pack(design)));
 export const deleteTemplate = async (id: string) => readSaved(await api.deleteCoverTemplate(id));
 
@@ -141,6 +145,7 @@ export interface CoverRun {
 
 /** Makes a cover for every post, a few per prompt. One that fails doesn't stop the others. */
 export async function makeCovers({ posts, design, authorName, provider, onSaved, onProgress, stopped }: CoverRun): Promise<{ made: number; problem: string }> {
+  await loadCustomTemplates().catch(() => {});
   const template = getTemplateById(design.templateId);
   if (!template) return { made: 0, problem: "This template is no longer part of the app. Pick another one." };
   const fields = promptFields(template);

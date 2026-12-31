@@ -6,6 +6,7 @@ import { TemplatesPage } from './components/TemplatesPage';
 import './styles.css';
 
 export { makeCovers, saveCover } from './utils/covers';
+export { loadCustomTemplates } from './utils/customTemplates';
 
 const SCREENS = { TemplatesPage, PostTemplates, TemplateChoice };
 

@@ -95,10 +95,10 @@ export const TemplateArt: React.FC<{ template: TemplateDefinition; format: Templ
   });
 
   const Component = template.component;
-  // The designs know 4:5 as their tall layout; it stretches to 9:16.
+  // The built-in designs know 4:5 as their tall layout; it stretches to 9:16.
   return (
     <div ref={rootRef} style={{ width, height }}>
-      <Component format={vertical ? 'portrait' : format} width={width} height={height} content={content} />
+      <Component format={vertical && !template.custom ? 'portrait' : format} width={width} height={height} content={content} />
     </div>
   );
 };

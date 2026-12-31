@@ -169,6 +169,8 @@ export interface TemplateDefinition {
   version?: string;
   /** Present when templateType === 'animated' */
   animation?: AnimatedTemplateConfig;
+  /** Added by the user as an HTML file. */
+  custom?: boolean;
 }
 
 export interface SavedTemplateDesign {

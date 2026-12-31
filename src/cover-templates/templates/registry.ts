@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { PHOTOGRAPHY_TEMPLATES } from './categories/photography';
 import { EDITORIAL_TEMPLATES } from './categories/editorial';
 import { ILLUSTRATION_TEMPLATES } from './categories/illustrations';
@@ -89,14 +90,29 @@ const NOT_VERTICAL = [
 ];
 
 /** The designs fill whatever size they get, so all others also work as a story or reel. */
-export const TEMPLATE_REGISTRY: TemplateDefinition[] = TEMPLATES.map(template =>
+const TEMPLATE_REGISTRY: TemplateDefinition[] = TEMPLATES.map(template =>
   NOT_VERTICAL.includes(template.id) ? template : { ...template, supportedFormats: [...template.supportedFormats, 'vertical'] }
 );
 
-export const TEMPLATE_BY_ID: Record<string, TemplateDefinition> = Object.fromEntries(
-  TEMPLATE_REGISTRY.map(tpl => [tpl.id, tpl])
-);
+let templates = TEMPLATE_REGISTRY;
+let byId = new Map(templates.map(tpl => [tpl.id, tpl]));
+const listeners = new Set<() => void>();
+
+/** Puts the templates the user added in front of the built-in ones. */
+export function setCustomTemplates(custom: TemplateDefinition[]) {
+  templates = [...custom, ...TEMPLATE_REGISTRY];
+  byId = new Map(templates.map(tpl => [tpl.id, tpl]));
+  for (const listener of listeners) listener();
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
+
+/** All templates: the user's own and the built-in ones. */
+export const useTemplates = () => useSyncExternalStore(subscribe, () => templates);
 
 export function getTemplateById(id: string): TemplateDefinition | undefined {
-  return TEMPLATE_BY_ID[id];
+  return byId.get(id);
 }

@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import type { CoverDesign } from '../../coverDesign';
 import { platformSpec } from '../channels';
 import { TemplateStage } from '../templates/TemplateStage';
-import { TEMPLATE_REGISTRY, getTemplateById } from '../templates/registry';
+import { getTemplateById, useTemplates } from '../templates/registry';
 import { FORMAT_SPECS, type TemplateContent, type TemplateDefinition, type TemplateFormat } from '../templates/types';
 import { useLibrary } from '../utils/useLibrary';
 import { Overlay } from './Overlay';
@@ -19,6 +19,7 @@ export interface TemplateChoiceProps {
 /** One template for many posts: what is picked, its size, and the picker. */
 export const TemplateChoice: React.FC<TemplateChoiceProps> = ({ value, platform, disabled, onChange }) => {
   const library = useLibrary();
+  const templates = useTemplates();
   const [picking, setPicking] = useState(false);
   const template = value && getTemplateById(value.templateId);
   const sizes = template?.supportedFormats.filter(format => format !== 'vertical') ?? []; // covers are never stories
@@ -74,7 +75,7 @@ export const TemplateChoice: React.FC<TemplateChoiceProps> = ({ value, platform,
         <Overlay>
           <TemplatePickerModal
             isOpen
-            templates={TEMPLATE_REGISTRY}
+            templates={templates}
             favorites={library.favorites}
             savedDesigns={library.savedDesigns}
             platform={platform}

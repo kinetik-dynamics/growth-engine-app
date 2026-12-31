@@ -25,6 +25,15 @@ export interface SavedCoverTemplate {
   updatedAt: number;
 }
 
+/** A template the user added as an HTML file. */
+export interface CustomTemplate {
+  id: string;
+  name: string;
+  category: string;
+  html: string;
+  createdAt: number;
+}
+
 /** Version 0.16.0 saved another kind of design, which can't be opened any more. */
 export const isCoverDesign = (value: unknown): value is CoverDesign =>
   typeof value === "object" && value !== null && "templateId" in value && "content" in value;
