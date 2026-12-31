@@ -13,14 +13,13 @@ import {
 import {
   FORMAT_ORDER,
   FORMAT_SPECS,
-  TEMPLATE_CATEGORIES,
   type SavedTemplateDesign,
-  type TemplateCategory,
   type TemplateDefinition,
   type TemplateFormat,
 } from '../templates/types';
 import { getTemplateById } from '../templates/registry';
 import { TemplateStage } from '../templates/TemplateStage';
+import { INDUSTRIES, STYLES, industriesOf, styleOf, type Industry, type Style } from '../utils/templateFilters';
 
 interface TemplateLibraryProps {
   templates: TemplateDefinition[];
@@ -36,18 +35,43 @@ interface TemplateLibraryProps {
   onDeleteTemplate: (template: TemplateDefinition) => void;
 }
 
-const CATEGORY_SHORT_LABEL: Record<TemplateCategory, string> = {
-  'Photography-based': 'Photography',
-  'Editorial and magazine-style': 'Editorial',
-  'Conceptual illustrations': 'Illustrations',
-  'Minimal typography': 'Typography',
-  'Quotes and thought leadership': 'Quotes',
-  'Statistics and research': 'Statistics',
-  'Problem vs. solution': 'Problem / Solution',
-  'Educational and informational': 'Educational',
-  'Promotional and announcements': 'Promotional',
-  'Personal branding': 'Personal Brand',
-};
+/** One row of filters: a name, "all", and the choices with how many templates each would show. */
+function FilterRow<T extends string>({ label, all, options, value, counts, activeClass, idleClass, onChange }: {
+  label: string;
+  all: string;
+  options: readonly T[];
+  value: T | 'All';
+  counts: Record<string, number>;
+  activeClass: string;
+  idleClass: string;
+  onChange: (value: T | 'All') => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-col sm:flex-row sm:items-start gap-x-3 gap-y-1.5">
+      <span className="w-16 shrink-0 sm:pt-2 text-[11px] font-semibold uppercase tracking-wider text-gray-500">{label}</span>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(['All', ...options] as const).map(option => {
+          const active = value === option;
+          const count = counts[option] ?? 0;
+          return (
+            <button
+              key={option}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onChange(option)}
+              className={`px-3 py-1.5 rounded-full border text-xs font-medium transition-colors ${active ? activeClass : idleClass} ${
+                !active && count === 0 ? 'opacity-50' : ''
+              }`}
+            >
+              {option === 'All' ? all : option}
+              <span className={`ml-1.5 tabular-nums text-[11px] ${active ? 'text-white/75' : 'text-gray-500'}`}>{count}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
   templates,
@@ -63,7 +87,8 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeType, setActiveType] = useState<'all' | 'static' | 'animated'>('all');
-  const [activeCategory, setActiveCategory] = useState<TemplateCategory | 'All'>('All');
+  const [activeIndustry, setActiveIndustry] = useState<Industry | 'All'>('All');
+  const [activeStyle, setActiveStyle] = useState<Style | 'All'>('All');
   const [activeFormat, setActiveFormat] = useState<TemplateFormat | 'all'>('all');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [mineOnly, setMineOnly] = useState(false);
@@ -80,30 +105,24 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
     return { all: templates.length, static: staticCount, animated: animatedCount };
   }, [templates]);
 
-  const categoryCounts = useMemo(() => {
-    const map: Record<string, number> = { All: 0 };
-    for (const t of templates) {
-      const kind = t.templateType === 'animated' ? 'animated' : 'static';
-      if (activeType !== 'all' && kind !== activeType) continue;
-      map.All += 1;
-      map[t.category] = (map[t.category] || 0) + 1;
-    }
-    return map;
-  }, [templates, activeType]);
-
-  const filteredTemplates = useMemo(() => {
+  const { filteredTemplates, industryCounts, styleCounts } = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return templates.filter(t => {
+    const industryCounts: Record<string, number> = { All: 0 };
+    const styleCounts: Record<string, number> = { All: 0 };
+    const filteredTemplates = templates.filter(t => {
       const kind = t.templateType === 'animated' ? 'animated' : 'static';
       if (activeType !== 'all' && kind !== activeType) return false;
       if (favoritesOnly && !favorites.includes(t.id)) return false;
       if (mineOnly && !t.custom) return false;
-      if (activeCategory !== 'All' && t.category !== activeCategory) return false;
       if (activeFormat !== 'all' && !t.supportedFormats.includes(activeFormat)) return false;
+      const industries = industriesOf(t);
+      const style = styleOf(t);
       if (q) {
         const haystack = [
           t.name,
           t.category,
+          style,
+          ...industries,
           kind,
           ...t.tags,
           t.defaultContent.headline || '',
@@ -113,9 +132,15 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
           .toLowerCase();
         if (!haystack.includes(q)) return false;
       }
-      return true;
+      // Each row counts what its choices would show next to the choice in the other row.
+      const inIndustry = activeIndustry === 'All' || industries.includes(activeIndustry);
+      const inStyle = activeStyle === 'All' || style === activeStyle;
+      if (inStyle) for (const key of ['All', ...industries]) industryCounts[key] = (industryCounts[key] || 0) + 1;
+      if (inIndustry) for (const key of ['All', style]) styleCounts[key] = (styleCounts[key] || 0) + 1;
+      return inIndustry && inStyle;
     });
-  }, [templates, searchQuery, activeType, activeCategory, activeFormat, favoritesOnly, favorites, mineOnly]);
+    return { filteredTemplates, industryCounts, styleCounts };
+  }, [templates, searchQuery, activeType, activeIndustry, activeStyle, activeFormat, favoritesOnly, favorites, mineOnly]);
 
   const filteredSavedDesigns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -133,7 +158,8 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
   const clearFilters = () => {
     setSearchQuery('');
     setActiveType('all');
-    setActiveCategory('All');
+    setActiveIndustry('All');
+    setActiveStyle('All');
     setActiveFormat('all');
     setFavoritesOnly(false);
     setMineOnly(false);
@@ -142,7 +168,8 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
     activeType !== 'all' ||
-    activeCategory !== 'All' ||
+    activeIndustry !== 'All' ||
+    activeStyle !== 'All' ||
     activeFormat !== 'all' ||
     favoritesOnly ||
     mineOnly;
@@ -247,7 +274,6 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
                   onClick={() => {
                     setViewMode('library');
                     setActiveType(tab.id);
-                    if (tab.id === 'animated') setActiveCategory('All');
                   }}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors ${
                     active
@@ -324,37 +350,29 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
           </div>
         </div>
 
-        {/* ROW 3: Clean, Non-Overflowing Category Filter Pills (hides 0-count categories) */}
+        {/* ROW 3: Who it is for, and how it looks */}
         {viewMode === 'library' && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-gray-200/70">
-            {(['All', ...TEMPLATE_CATEGORIES] as const)
-              .filter(cat => cat === 'All' || (categoryCounts[cat] || 0) > 0)
-              .map(cat => {
-                const active = activeCategory === cat;
-                const displayLabel = cat === 'All' ? 'All' : CATEGORY_SHORT_LABEL[cat];
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setActiveCategory(cat)}
-                    title={cat}
-                    className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
-                      active
-                        ? 'bg-gray-900 text-white'
-                        : 'bg-transparent text-gray-600 hover:bg-gray-200/70 hover:text-gray-900'
-                    }`}
-                  >
-                    {displayLabel}
-                    <span
-                      className={`ml-1.5 tabular-nums text-[11px] ${
-                        active ? 'text-gray-300' : 'text-gray-400'
-                      }`}
-                    >
-                      {categoryCounts[cat] || 0}
-                    </span>
-                  </button>
-                );
-              })}
+          <div className="flex flex-col gap-2.5 pt-4 border-t border-gray-200/70">
+            <FilterRow
+              label="Industry"
+              all="All Industries"
+              options={INDUSTRIES}
+              value={activeIndustry}
+              counts={industryCounts}
+              activeClass="bg-blue-600 border-blue-600 text-white"
+              idleClass="bg-white border-gray-200 text-gray-700 hover:bg-gray-50"
+              onChange={setActiveIndustry}
+            />
+            <FilterRow
+              label="Style"
+              all="All Styles"
+              options={STYLES}
+              value={activeStyle}
+              counts={styleCounts}
+              activeClass="bg-gray-900 border-gray-900 text-white"
+              idleClass="bg-transparent border-transparent text-gray-600 hover:bg-gray-200/70 hover:text-gray-900"
+              onChange={setActiveStyle}
+            />
           </div>
         )}
       </div>
@@ -473,7 +491,7 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
           <p className="text-xs text-gray-500 mt-1">
             {mineOnly && !templates.some(t => t.custom)
               ? 'Click Add new to add HTML files or a whole folder.'
-              : 'Try clearing your search or switching aspect ratio filters.'}
+              : 'Try another industry, style or size, or clear your search.'}
           </p>
           <button
             type="button"
