@@ -1,31 +1,43 @@
 import { api } from "../../api";
-import type { CustomTemplate } from "../../coverDesign";
 import { setCustomTemplates } from "../templates/registry";
 import type { TemplateDefinition } from "../templates/types";
 import { readTemplateFile } from "./htmlTemplate";
 
-/** One file that can't be read any more must not take the others along. */
-function show(saved: CustomTemplate[]) {
-  setCustomTemplates(
-    saved.flatMap((file): TemplateDefinition[] => {
-      try {
-        return [readTemplateFile(file.html, file).template];
-      } catch (error) {
-        console.error(`The template "${file.name}" couldn't be read.`, error);
-        return [];
-      }
-    }),
-  );
+/** Newest first. The files can be a few MB each, so they are read once and not again after every change. */
+let custom: TemplateDefinition[] = [];
+
+function show(templates: TemplateDefinition[]) {
+  custom = templates;
+  setCustomTemplates(custom);
 }
 
 let loading: Promise<void> | undefined;
 
 /** Reads the user's own templates once; a failed try is repeated the next time. */
 export function loadCustomTemplates(): Promise<void> {
-  loading ??= api.listCustomTemplates().then(show);
+  loading ??= api.listCustomTemplates().then((files) =>
+    show(
+      files.flatMap((file) => {
+        try {
+          return [readTemplateFile(file.html, file).template];
+        } catch (error) {
+          // One file that can't be read any more must not take the others along.
+          console.error(`The template "${file.name}" couldn't be read.`, error);
+          return [];
+        }
+      }),
+    ),
+  );
   loading.catch(() => (loading = undefined));
   return loading;
 }
 
-export const addCustomTemplate = async (name: string, category: string, html: string) => show(await api.addCustomTemplate(name, category, html));
-export const deleteCustomTemplate = async (id: string) => show(await api.deleteCustomTemplate(id));
+export async function addCustomTemplate(name: string, category: string, html: string) {
+  const id = await api.addCustomTemplate(name, category, html);
+  show([readTemplateFile(html, { id, name, category }).template, ...custom]);
+}
+
+export async function deleteCustomTemplate(id: string) {
+  await api.deleteCustomTemplate(id);
+  show(custom.filter((template) => template.id !== id));
+}

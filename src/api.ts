@@ -893,9 +893,13 @@ export const api = {
   deleteCoverTemplate: (id: string) => invoke<SavedCoverTemplate[]>("delete_cover_template", { id }),
   /** The templates the user added as HTML files, newest first. */
   listCustomTemplates: () => invoke<CustomTemplate[]>("list_custom_templates"),
-  addCustomTemplate: (name: string, category: string, html: string) => invoke<CustomTemplate[]>("add_custom_template", { name, category, html }),
+  /** Asks for a folder: the paths of the HTML files in it, or null when cancelled. */
+  pickTemplateFolder: () => invoke<string[] | null>("pick_template_folder"),
+  readTemplateFile: (path: string) => invoke<string>("read_template_file", { path }),
+  /** Returns the new template's id. */
+  addCustomTemplate: (name: string, category: string, html: string) => invoke<string>("add_custom_template", { name, category, html }),
   /** Also deletes the saved designs made from it. */
-  deleteCustomTemplate: (id: string) => invoke<CustomTemplate[]>("delete_custom_template", { id }),
+  deleteCustomTemplate: (id: string) => invoke<void>("delete_custom_template", { id }),
   templateAsset: (file: string) => invoke<string | null>("template_asset", { file }),
   addTemplateAsset: (dataUrl: string) => invoke<string>("add_template_asset", { dataUrl }),
   /** Asks where to save a picture or video; null when cancelled. */

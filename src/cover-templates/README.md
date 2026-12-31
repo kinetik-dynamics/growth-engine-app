@@ -21,5 +21,7 @@ table. `utils/htmlTemplate.tsx` turns it into a `TemplateDefinition`, so the
 gallery, the pickers and the export treat it like any other template.
 `sample-template.html` documents the format and is what "Download sample" saves.
 
+Whole folders can be added at once (`AddTemplatesModal.tsx`).
+
 These files come from anywhere: scripts, links to the internet and CSS that
 reaches outside the picture are taken out each time a file is read.

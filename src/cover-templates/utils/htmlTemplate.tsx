@@ -13,6 +13,7 @@ import {
   type TemplateFormat,
   type TemplateRenderProps,
 } from '../templates/types';
+import { isAppFont } from './fonts';
 
 /**
  * Templates the user adds as an HTML file, see README.md for the format.
@@ -161,7 +162,7 @@ export function readTemplateFile(html: string, saved?: { id: string; name: strin
   });
   if (!markup?.querySelector('*')) throw new Error('The file has no design: add HTML below the "template" block.');
 
-  const design: Design = { markup, css, fields };
+  const design: Design = { markup, css: compactCss(css, markup, supportedFormats), fields };
   const used = usedKeys(design);
   const missing = [...used].filter(key => !(key in content));
   if (missing.length) throw new Error(`The design uses ${missing.map(key => `{{${key}}}`).join(', ')}, but "fields" doesn't have ${missing.length > 1 ? 'them' : 'it'}.`);
@@ -189,6 +190,54 @@ export function readTemplateFile(html: string, saved?: { id: string; name: strin
     },
   };
 }
+
+/**
+ * Tools that export a page often add a whole CSS framework. Only what the
+ * design uses is kept: it is read again for every picture that is drawn.
+ */
+function compactCss(css: string, markup: DocumentFragment, formats: TemplateFormat[]): string {
+  const open = [...markup.querySelectorAll('*')].some(el => [...el.attributes].some(({ name, value }) => name !== 'style' && name !== 'src' && name !== 'alt' && value.includes('{{')));
+  // Which rules apply then depends on the values.
+  if (css.includes('{{') || open) return css;
+
+  const root = markup.ownerDocument.createElement('div');
+  root.className = 'root';
+  root.append(markup.cloneNode(true));
+  const applies = (selectors: string) =>
+    splitSelectors(selectors).some(selector => {
+      // Parts of an element, and places that change when a data-if element goes, count as a match.
+      if (/[+~]/.test(selector)) return true;
+      const plain = scopeSelector(selector.replace(/(?<!\\):{1,2}(?!:|is\b|where\b|root\b|hover\b|focus|active\b|disabled\b)[\w-]+(\([^()]*\))?/g, ''), '.root').trim();
+      return formats.some(format => {
+        root.setAttribute('data-format', format);
+        try {
+          return root.matches(plain) || root.querySelector(`:scope ${plain.replace(/^\.root\s+/, '')}`) !== null || root.querySelector(plain) !== null;
+        } catch {
+          return true;
+        }
+      });
+    });
+
+  const keep = (rules: CSSRuleList): string => {
+    let kept = '';
+    for (const rule of rules) {
+      if (rule instanceof CSSStyleRule) kept += applies(rule.selectorText) ? `${rule.cssText}\n` : '';
+      else if (rule instanceof CSSLayerBlockRule) kept += keep(rule.cssRules);
+      else if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule || rule instanceof CSSContainerRule) {
+        const inner = keep(rule.cssRules);
+        if (inner) kept += `${prelude(rule)}{ ${inner} }\n`;
+      } else if (!(rule instanceof CSSLayerStatementRule)) kept += `${rule.cssText}\n`;
+    }
+    return kept;
+  };
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css.replace(/@import[^;]*;/gi, ''));
+  const imports = /@import/i.test(css) ? '@import "left-out";\n' : ''; // still worth a note
+  return imports + keep(sheet.cssRules);
+}
+
+/** "@supports (display: grid) " */
+const prelude = (rule: CSSRule) => rule.cssText.slice(0, rule.cssText.indexOf('{'));
 
 /* Filling it in */
 
@@ -247,23 +296,44 @@ function scopeSelector(selector: string, scope: string): string {
   return own.startsWith('[data-format') ? scope + own : `${scope} ${own}`;
 }
 
+const MEDIA_NOTE = '@media rules were left out: they look at the window, not at the picture. Use [data-format="landscape"] and the like.';
+/** Nobody points at a picture, so these are left out without a word. */
+const isHover = (rule: CSSMediaRule) => /hover|pointer/.test(rule.conditionText);
+
+/** What is inside a style rule: @supports with more declarations is common, the rest isn't supported. */
+function nestedRules(rules: CSSRuleList, selector: string, notes: Set<string>, ids: Map<string, string>): string {
+  let css = '';
+  for (const rule of rules) {
+    const own = 'style' in rule && (!('selectorText' in rule) || rule.selectorText === '&');
+    if (own) css += `${selector} { ${cleanDeclarations((rule as CSSStyleRule).style.cssText, notes, ids)} }\n`;
+    else if (rule instanceof CSSSupportsRule) css += `${prelude(rule)}{ ${nestedRules(rule.cssRules, selector, notes, ids)} }\n`;
+    else if (rule instanceof CSSMediaRule) {
+      if (!isHover(rule)) notes.add(MEDIA_NOTE);
+    } else notes.add('Nested CSS rules were left out. Write each selector in full.');
+  }
+  return css;
+}
+
 function scopeRules(rules: CSSRuleList, scope: string, notes: Set<string>, ids: Map<string, string>): string {
   let css = '';
   for (const rule of rules) {
     if (rule instanceof CSSStyleRule) {
       const selector = splitSelectors(rule.selectorText).map(part => scopeSelector(part, scope)).join(', ');
       css += `${selector} { ${cleanDeclarations(rule.style.cssText, notes, ids)} }\n`;
-      if (rule.cssRules?.length) notes.add('Nested CSS rules were left out. Write each selector in full.');
+      if (!['', 'none'].includes(rule.style.getPropertyValue('animation-name')) || rule.style.getPropertyValue('animation').includes('var(')) notes.add('Animations were left out. Templates are still pictures.');
+      if (rule.cssRules?.length) css += nestedRules(rule.cssRules, selector, notes, ids);
     } else if (rule instanceof CSSSupportsRule || rule instanceof CSSContainerRule) {
-      css += `${rule.cssText.slice(0, rule.cssText.indexOf('{'))}{ ${scopeRules(rule.cssRules, scope, notes, ids)} }\n`;
+      css += `${prelude(rule)}{ ${scopeRules(rule.cssRules, scope, notes, ids)} }\n`;
     } else if (rule instanceof CSSLayerBlockRule) {
       css += scopeRules(rule.cssRules, scope, notes, ids);
     } else if (rule instanceof CSSMediaRule) {
-      notes.add('@media rules were left out: they look at the window, not at the picture. Use [data-format="landscape"] and the like.');
+      if (!isHover(rule)) notes.add(MEDIA_NOTE);
     } else if (rule instanceof CSSFontFaceRule) {
-      notes.add('@font-face was left out. Use the fonts of the app.');
-    } else if (rule instanceof CSSKeyframesRule) {
-      notes.add('Animations were left out. Templates are still pictures.');
+      const family = rule.style.getPropertyValue('font-family').replace(/["']/g, '').trim();
+      if (!isAppFont(family)) notes.add(`The font "${family}" isn't part of the app, so another one is shown.`);
+    } else if (rule instanceof CSSPropertyRule) {
+      // Can't be limited to the box, but its starting value can. Tailwind counts on these.
+      if (rule.initialValue) css = `${rule.inherits ? scope : `${scope}, ${scope} :where(*)`} { ${cleanDeclarations(`${rule.name}: ${rule.initialValue};`, notes, ids)} }\n${css}`;
     }
   }
   return css;

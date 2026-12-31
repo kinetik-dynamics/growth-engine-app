@@ -60,6 +60,8 @@ const FACES: Record<string, Face[]> = {
   Unbounded: [{ url: unbounded, weight: "200 900" }],
 };
 
+export const isAppFont = (family: string) => family in FACES;
+
 const LATIN = "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD";
 const BENGALI = "U+0951-0952,U+0964-0965,U+0980-09FE,U+200C-200D,U+20B9,U+25CC";
 export const HAS_BENGALI = /[\u0980-\u09FE]/;

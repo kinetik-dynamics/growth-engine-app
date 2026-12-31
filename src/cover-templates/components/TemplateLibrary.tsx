@@ -472,7 +472,7 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
           </p>
           <p className="text-xs text-gray-500 mt-1">
             {mineOnly && !templates.some(t => t.custom)
-              ? 'Click Add new to add one from an HTML file.'
+              ? 'Click Add new to add HTML files or a whole folder.'
               : 'Try clearing your search or switching aspect ratio filters.'}
           </p>
           <button

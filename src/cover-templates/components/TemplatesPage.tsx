@@ -4,7 +4,7 @@ import { getTemplateById, useTemplates } from '../templates/registry';
 import type { SavedTemplateDesign, TemplateDefinition, TemplateFormat } from '../templates/types';
 import { deleteCustomTemplate } from '../utils/customTemplates';
 import { useLibrary } from '../utils/useLibrary';
-import { AddTemplateModal } from './AddTemplateModal';
+import { AddTemplatesModal } from './AddTemplatesModal';
 import { Overlay } from './Overlay';
 import { TemplateCustomizer } from './TemplateCustomizer';
 import { TemplateLibrary } from './TemplateLibrary';
@@ -69,7 +69,7 @@ export const TemplatesPage: React.FC = () => {
       />
       {adding && (
         <Overlay>
-          <AddTemplateModal onClose={() => setAdding(false)} />
+          <AddTemplatesModal onClose={() => setAdding(false)} />
         </Overlay>
       )}
       {preview && (

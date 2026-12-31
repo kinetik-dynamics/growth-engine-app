@@ -885,13 +885,22 @@ pub fn list_custom_templates(conn: &Connection) -> Result<Vec<CustomTemplate>, S
     Ok(templates)
 }
 
-pub fn add_custom_template(conn: &Connection, template: &CustomTemplate) -> Result<(), String> {
-    conn.execute(
-        "INSERT INTO custom_templates (id, name, category, html, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![template.id, template.name, template.category, template.html, template.created_at as i64],
-    )
-    .map(|_| ())
-    .map_err(describe)
+/// Saves a template and returns its id. Several can be added within the same millisecond.
+pub fn add_custom_template(conn: &Connection, name: &str, category: &str, html: &str, now: u64) -> Result<String, String> {
+    let mut number = now;
+    loop {
+        let id = format!("custom-{number}");
+        let added = conn
+            .execute(
+                "INSERT OR IGNORE INTO custom_templates (id, name, category, html, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, name, category, html, now as i64],
+            )
+            .map_err(describe)?;
+        if added > 0 {
+            return Ok(id);
+        }
+        number += 1;
+    }
 }
 
 /// Deletes the template and the saved designs made from it, which can't be drawn without it.
@@ -2162,10 +2171,9 @@ mod tests {
     #[test]
     fn deleting_an_added_template_takes_its_saved_designs_along() {
         let mut conn = memory_db();
-        for (id, created_at) in [("custom-1", 1), ("custom-2", 2)] {
-            let template = CustomTemplate { id: id.into(), name: id.into(), category: "Quotes".into(), html: "<p>".into(), created_at };
-            add_custom_template(&conn, &template).unwrap();
-        }
+        // Added at the same moment, they still get ids of their own.
+        assert_eq!(add_custom_template(&conn, "One", "Quotes", "<p>", 1).unwrap(), "custom-1");
+        assert_eq!(add_custom_template(&conn, "Two", "Quotes", "<p>", 1).unwrap(), "custom-2");
         save_cover_template(&conn, "a", "A", &serde_json::json!({ "templateId": "custom-1" }), 5).unwrap();
         save_cover_template(&conn, "b", "B", &serde_json::json!({ "templateId": "custom-2" }), 6).unwrap();
         conn.execute("INSERT INTO cover_templates (id, name, design, created_at, updated_at) VALUES ('c', 'C', 'broken', 7, 7)", []).unwrap();

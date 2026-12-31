@@ -534,9 +534,46 @@ fn list_custom_templates(app: AppHandle) -> Result<Vec<db::CustomTemplate>, Stri
 /// Pictures inside the file are text too, so this leaves room for a few.
 const MAX_TEMPLATE_BYTES: usize = 8 * 1024 * 1024;
 
-/// Keeps an HTML file as a new template. The UI has checked what is in it.
+/// Asks for a folder and lists the HTML files right in it; `None` when cancelled.
 #[tauri::command]
-fn add_custom_template(app: AppHandle, name: String, category: String, html: String) -> Result<Vec<db::CustomTemplate>, String> {
+async fn pick_template_folder(app: AppHandle) -> Result<Option<Vec<String>>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let Some(picked) = app.dialog().file().set_title("Pick a folder with templates").blocking_pick_folder() else {
+        return Ok(None);
+    };
+    let folder = picked.into_path().map_err(|e| e.to_string())?;
+    let entries = std::fs::read_dir(&folder).map_err(|e| format!("Couldn't open the folder: {e}"))?;
+    let files = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file() && is_html(path))
+        .map(|path| path.display().to_string())
+        .collect();
+    Ok(Some(files))
+}
+
+fn is_html(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm"))
+}
+
+/// The text of one file from the picked folder. Read one by one, because each can be a few MB.
+#[tauri::command]
+async fn read_template_file(path: String) -> Result<String, String> {
+    let path = std::path::Path::new(&path);
+    if !is_html(path) {
+        return Err("Pick an .html file.".into());
+    }
+    let size = std::fs::metadata(path).map_err(|e| format!("Couldn't read the file: {e}"))?.len();
+    if size > MAX_TEMPLATE_BYTES as u64 {
+        return Err("The file is larger than 8 MB. Use smaller pictures in it.".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read the file: {e}"))?;
+    Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_string())
+}
+
+/// Keeps an HTML file as a new template and returns its id. The UI has checked what is in it.
+#[tauri::command]
+fn add_custom_template(app: AppHandle, name: String, category: String, html: String) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Give the template a name.".into());
@@ -544,18 +581,12 @@ fn add_custom_template(app: AppHandle, name: String, category: String, html: Str
     if html.len() > MAX_TEMPLATE_BYTES {
         return Err("The file is larger than 8 MB. Use smaller pictures in it.".into());
     }
-    let now = now_ms();
-    let conn = store::database(&app)?;
-    let template = db::CustomTemplate { id: format!("custom-{now}"), name: name.into(), category, html, created_at: now };
-    db::add_custom_template(&conn, &template)?;
-    db::list_custom_templates(&conn)
+    db::add_custom_template(&store::database(&app)?, name, &category, &html, now_ms())
 }
 
 #[tauri::command]
-fn delete_custom_template(app: AppHandle, id: String) -> Result<Vec<db::CustomTemplate>, String> {
-    let mut conn = store::database(&app)?;
-    db::delete_custom_template(&mut conn, &id)?;
-    db::list_custom_templates(&conn)
+fn delete_custom_template(app: AppHandle, id: String) -> Result<(), String> {
+    db::delete_custom_template(&mut store::database(&app)?, &id)
 }
 
 #[tauri::command]
@@ -2700,6 +2731,8 @@ pub fn run() {
             save_cover_template,
             delete_cover_template,
             list_custom_templates,
+            pick_template_folder,
+            read_template_file,
             add_custom_template,
             delete_custom_template,
             template_asset,
