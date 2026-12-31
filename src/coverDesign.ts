@@ -32,6 +32,9 @@ export interface CustomTemplate {
   category: string;
   html: string;
   createdAt: number;
+  /** The filters it is found under; null when it was added before they could be picked. */
+  industries: string[] | null;
+  styles: string[] | null;
 }
 
 /** Version 0.16.0 saved another kind of design, which can't be opened any more. */

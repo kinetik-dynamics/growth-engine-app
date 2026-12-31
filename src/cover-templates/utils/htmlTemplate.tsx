@@ -13,6 +13,7 @@ import {
   type TemplateFormat,
   type TemplateRenderProps,
 } from '../templates/types';
+import type { CustomTemplate } from '../../coverDesign';
 import { isAppFont } from './fonts';
 
 /**
@@ -129,7 +130,7 @@ function usedKeys(design: Design): Set<string> {
 }
 
 /** Reads a template file. Throws an error that says what to fix. */
-export function readTemplateFile(html: string, saved?: { id: string; name: string; category: string }): TemplateFile {
+export function readTemplateFile(html: string, saved?: Pick<CustomTemplate, 'id' | 'name' | 'category' | 'industries' | 'styles'>): TemplateFile {
   const notes = new Set<string>();
   // Neither runs nor loads anything.
   const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -172,7 +173,7 @@ export function readTemplateFile(html: string, saved?: { id: string; name: strin
 
   const category = saved?.category ?? textOf(settings.category);
   const known = TEMPLATE_CATEGORIES.includes(category as TemplateCategory);
-  if (category && !known) notes.add(`The category "${category}" doesn't exist. Pick one.`);
+  if (category && !known) notes.add(`The category "${category}" doesn't exist. Check the style.`);
 
   return {
     notes: [...notes],
@@ -187,6 +188,8 @@ export function readTemplateFile(html: string, saved?: { id: string; name: strin
       fields,
       component: props => <HtmlArt design={design} {...props} />,
       custom: true,
+      industries: saved?.industries ?? undefined,
+      styles: saved?.styles ?? undefined,
     },
   };
 }

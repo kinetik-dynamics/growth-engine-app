@@ -1,6 +1,6 @@
 import type { TemplateCategory, TemplateDefinition } from '../templates/types';
 
-/* The two rows of filters above the gallery. */
+/* The two rows of filters above the gallery. The user can add names of their own to both. */
 
 export const INDUSTRIES = ['Construction', 'Real Estate', 'Startups', 'AI & Automation', 'Small Businesses'] as const;
 export type Industry = (typeof INDUSTRIES)[number];
@@ -83,7 +83,7 @@ const BY_INDUSTRY: Record<Industry, string[]> = {
   ],
 };
 
-/** For templates that aren't listed, such as the user's own: words in their name and tags. */
+/** For templates that aren't listed, such as the user's own: words in their name and tags, or else in their texts. */
 const INDUSTRY_WORDS: Record<Industry, RegExp> = {
   Construction: /\b(construction|contractors?|builders?|blueprint|crane|renovation|architecture)\b/,
   'Real Estate': /\b(real estate|property|properties|housing|houses?|homes?|realtors?|listing|skyline|neighbou?rhood)\b/,
@@ -132,14 +132,41 @@ for (const industry of INDUSTRIES)
 const styleById = new Map(STYLES.flatMap(style => (STYLE_EXCEPTIONS[style] ?? []).map(id => [id, style] as const)));
 
 /** Empty when nothing says who the template is for. */
-export function industriesOf(template: TemplateDefinition): Industry[] {
-  const listed = industriesById.get(template.id);
-  if (listed) return listed;
-  const words = [template.name, ...template.tags].join(' ').toLowerCase().replace(/[-_]/g, ' ');
-  return INDUSTRIES.filter(industry => INDUSTRY_WORDS[industry].test(words));
+export function industriesOf(template: TemplateDefinition): string[] {
+  const known = template.industries ?? industriesById.get(template.id);
+  if (known) return known;
+  const find = (parts: string[]) => {
+    const words = parts.join(' ').toLowerCase().replace(/[-_]/g, ' ');
+    return INDUSTRIES.filter(industry => INDUSTRY_WORDS[industry].test(words));
+  };
+  const found = find([template.name, ...template.tags]);
+  if (found.length) return found;
+  return find(template.fields.filter(field => field.type === 'text' || field.type === 'textarea').map(field => template.defaultContent[field.key] ?? ''));
 }
 
-export function styleOf(template: TemplateDefinition): Style {
+export const stylesOf = (template: TemplateDefinition): string[] => template.styles ?? [styleOf(template)];
+
+/** The category a template of the user gets for its styles: its own when that fits, because the file says it more precisely. */
+export function categoryFor(template: TemplateDefinition, styles: string[]): TemplateCategory {
+  if (styles.includes(styleOf(template))) return template.category;
+  const categories = Object.keys(STYLE_OF_CATEGORY) as TemplateCategory[];
+  for (const style of styles) {
+    const category = categories.find(item => STYLE_OF_CATEGORY[item] === (style === 'Abstract Illustration' ? 'Conceptual Illustration' : style));
+    if (category) return category;
+  }
+  return template.category;
+}
+
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** The built-in names, then the ones the user added, each once. */
+export function mergeNames(builtIn: readonly string[], others: Iterable<string>): string[] {
+  const names = [...builtIn];
+  for (const name of others) if (!names.some(known => sameName(known, name))) names.push(name);
+  return names;
+}
+
+function styleOf(template: TemplateDefinition): Style {
   const style = styleById.get(template.id) ?? STYLE_OF_CATEGORY[template.category];
   return style === 'Conceptual Illustration' && template.tags.some(tag => tag.toLowerCase() === 'abstract') ? 'Abstract Illustration' : style;
 }

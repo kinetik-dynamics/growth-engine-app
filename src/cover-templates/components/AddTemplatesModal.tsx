@@ -1,13 +1,15 @@
 import { AlertCircle, Check, Download, FileCode2, FolderOpen, Loader2, X } from 'lucide-react';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorMessage } from '../../api';
 import sample from '../sample-template.html?raw';
 import { useTemplates } from '../templates/registry';
 import { TemplateStage } from '../templates/TemplateStage';
-import { FORMAT_SPECS, TEMPLATE_CATEGORIES, type TemplateCategory, type TemplateFormat } from '../templates/types';
+import { FORMAT_SPECS, type TemplateFormat } from '../templates/types';
 import { addCustomTemplate } from '../utils/customTemplates';
 import { blobToDataUrl } from '../utils/files';
 import { MAX_TEMPLATE_BYTES, readTemplateFile, type TemplateFile } from '../utils/htmlTemplate';
+import { INDUSTRIES, STYLES, categoryFor, industriesOf, mergeNames, stylesOf } from '../utils/templateFilters';
+import { NamePicker } from './NamePicker';
 
 interface Item {
   key: number;
@@ -17,7 +19,8 @@ interface Item {
   read?: TemplateFile;
   error: string;
   name: string;
-  category: TemplateCategory;
+  industries: string[];
+  styles: string[];
   selected: boolean;
 }
 
@@ -29,12 +32,12 @@ interface Source {
 let keys = 0;
 
 async function readItem({ file, load }: Source): Promise<Item> {
-  const item: Item = { key: ++keys, file, html: '', error: '', name: file, category: TEMPLATE_CATEGORIES[0], selected: false };
+  const item: Item = { key: ++keys, file, html: '', error: '', name: file, industries: [], styles: [], selected: false };
   try {
     const html = await load();
     const read = readTemplateFile(html);
     const name = read.template.name || file.replace(/\.html?$/i, '').slice(0, 48);
-    return { ...item, html, read, name, category: read.template.category, selected: true };
+    return { ...item, html, read, name, industries: industriesOf(read.template), styles: stylesOf(read.template), selected: true };
   } catch (err) {
     return { ...item, error: errorMessage(err) };
   }
@@ -53,6 +56,9 @@ export const AddTemplatesModal: React.FC<{ onClose: () => void }> = ({ onClose }
   /** What is going on, such as "Reading 3 of 12". */
   const [busy, setBusy] = useState('');
   const [importing, setImporting] = useState(false);
+  /** Names typed here, offered for every file that was picked. */
+  const [newIndustries, setNewIndustries] = useState<string[]>([]);
+  const [newStyles, setNewStyles] = useState<string[]>([]);
   const closed = useRef(false);
 
   useEffect(() => {
@@ -79,6 +85,9 @@ export const AddTemplatesModal: React.FC<{ onClose: () => void }> = ({ onClose }
   const selected = usable.filter(item => item.selected);
   const many = items.length > 1;
   const isTaken = (item: Item) => existing.some(other => other.custom && other.name === item.name.trim());
+
+  const industryNames = useMemo(() => mergeNames(INDUSTRIES, [...existing.flatMap(industriesOf), ...newIndustries]), [existing, newIndustries]);
+  const styleNames = useMemo(() => mergeNames(STYLES, [...existing.flatMap(stylesOf), ...newStyles]), [existing, newStyles]);
 
   const change = (key: number, changes: Partial<Item>) => setItems(all => all.map(item => (item.key === key ? { ...item, ...changes } : item)));
 
@@ -141,7 +150,13 @@ export const AddTemplatesModal: React.FC<{ onClose: () => void }> = ({ onClose }
     for (const [index, item] of [...selected].reverse().entries()) {
       setBusy(`Importing ${index + 1} of ${selected.length}`);
       try {
-        await addCustomTemplate(item.name.trim(), item.category, item.html);
+        await addCustomTemplate({
+          name: item.name.trim(),
+          category: categoryFor(item.read!.template, item.styles),
+          industries: item.industries,
+          styles: item.styles,
+          html: item.html,
+        });
         setItems(all => all.filter(other => other.key !== item.key));
       } catch (err) {
         failed++;
@@ -325,18 +340,24 @@ export const AddTemplatesModal: React.FC<{ onClose: () => void }> = ({ onClose }
                       />
                       {!importing && isTaken(current) && <p className="mt-1.5 text-xs text-amber-700">You already have a template with this name.</p>}
                     </div>
-                    <div>
-                      <label htmlFor="add-template-category" className="block text-xs font-medium text-gray-700 mb-1.5">Category</label>
-                      <select
-                        id="add-template-category"
-                        disabled={!!busy}
-                        value={current.category}
-                        onChange={e => change(current.key, { category: e.target.value as TemplateCategory })}
-                        className={INPUT}
-                      >
-                        {TEMPLATE_CATEGORIES.map(item => <option key={item}>{item}</option>)}
-                      </select>
-                    </div>
+                    <NamePicker
+                      key={`industry-${current.key}`}
+                      label="Industry"
+                      names={industryNames}
+                      picked={current.industries}
+                      disabled={!!busy}
+                      onChange={industries => change(current.key, { industries })}
+                      onAdd={name => setNewIndustries(all => [...all, name])}
+                    />
+                    <NamePicker
+                      key={`style-${current.key}`}
+                      label="Style"
+                      names={styleNames}
+                      picked={current.styles}
+                      disabled={!!busy}
+                      onChange={styles => change(current.key, { styles })}
+                      onAdd={name => setNewStyles(all => [...all, name])}
+                    />
                   </>
                 )}
                 <div>

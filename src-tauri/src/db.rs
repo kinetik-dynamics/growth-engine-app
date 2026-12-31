@@ -401,7 +401,9 @@ CREATE TABLE IF NOT EXISTS custom_templates (
     name       TEXT NOT NULL,
     category   TEXT NOT NULL,
     html       TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    industries TEXT,
+    styles     TEXT
 );
 ";
 
@@ -462,6 +464,16 @@ fn describe(error: rusqlite::Error) -> String {
 
 fn migrate(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(SCHEMA).map_err(describe)?;
+    // Filters of added templates; NULL in those added before, whose filters the UI works out.
+    for column in ["industries", "styles"] {
+        let exists = conn
+            .prepare("SELECT 1 FROM pragma_table_info('custom_templates') WHERE name = ?1")
+            .and_then(|mut statement| statement.exists([column]))
+            .map_err(describe)?;
+        if !exists {
+            conn.execute_batch(&format!("ALTER TABLE custom_templates ADD COLUMN {column} TEXT")).map_err(describe)?;
+        }
+    }
     for (column, kind) in ADDED_SITE_COLUMNS {
         let exists = conn
             .prepare("SELECT 1 FROM pragma_table_info('site_projects') WHERE name = ?1")
@@ -862,13 +874,17 @@ pub struct CustomTemplate {
     pub category: String,
     pub html: String,
     pub created_at: u64,
+    /// The filters it is found under; `None` when it was added before they could be picked.
+    pub industries: Option<Vec<String>>,
+    pub styles: Option<Vec<String>>,
 }
 
 /// The templates the user added, newest first.
 pub fn list_custom_templates(conn: &Connection) -> Result<Vec<CustomTemplate>, String> {
     let mut statement = conn
-        .prepare("SELECT id, name, category, html, created_at FROM custom_templates ORDER BY created_at DESC, rowid DESC")
+        .prepare("SELECT id, name, category, html, created_at, industries, styles FROM custom_templates ORDER BY created_at DESC, rowid DESC")
         .map_err(describe)?;
+    let list = |text: Option<String>| text.and_then(|text| serde_json::from_str(&text).ok());
     let templates = statement
         .query_map([], |row| {
             Ok(CustomTemplate {
@@ -877,6 +893,8 @@ pub fn list_custom_templates(conn: &Connection) -> Result<Vec<CustomTemplate>, S
                 category: row.get(2)?,
                 html: row.get(3)?,
                 created_at: row.get::<_, i64>(4)? as u64,
+                industries: list(row.get(5)?),
+                styles: list(row.get(6)?),
             })
         })
         .map_err(describe)?
@@ -886,14 +904,23 @@ pub fn list_custom_templates(conn: &Connection) -> Result<Vec<CustomTemplate>, S
 }
 
 /// Saves a template and returns its id. Several can be added within the same millisecond.
-pub fn add_custom_template(conn: &Connection, name: &str, category: &str, html: &str, now: u64) -> Result<String, String> {
+pub fn add_custom_template(
+    conn: &Connection,
+    name: &str,
+    category: &str,
+    industries: &[String],
+    styles: &[String],
+    html: &str,
+    now: u64,
+) -> Result<String, String> {
+    let list = |items: &[String]| serde_json::to_string(items).unwrap_or_else(|_| "[]".into());
     let mut number = now;
     loop {
         let id = format!("custom-{number}");
         let added = conn
             .execute(
-                "INSERT OR IGNORE INTO custom_templates (id, name, category, html, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, name, category, html, now as i64],
+                "INSERT OR IGNORE INTO custom_templates (id, name, category, html, created_at, industries, styles) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, name, category, html, now as i64, list(industries), list(styles)],
             )
             .map_err(describe)?;
         if added > 0 {
@@ -2172,8 +2199,8 @@ mod tests {
     fn deleting_an_added_template_takes_its_saved_designs_along() {
         let mut conn = memory_db();
         // Added at the same moment, they still get ids of their own.
-        assert_eq!(add_custom_template(&conn, "One", "Quotes", "<p>", 1).unwrap(), "custom-1");
-        assert_eq!(add_custom_template(&conn, "Two", "Quotes", "<p>", 1).unwrap(), "custom-2");
+        assert_eq!(add_custom_template(&conn, "One", "Quotes", &[], &[], "<p>", 1).unwrap(), "custom-1");
+        assert_eq!(add_custom_template(&conn, "Two", "Quotes", &[], &[], "<p>", 1).unwrap(), "custom-2");
         save_cover_template(&conn, "a", "A", &serde_json::json!({ "templateId": "custom-1" }), 5).unwrap();
         save_cover_template(&conn, "b", "B", &serde_json::json!({ "templateId": "custom-2" }), 6).unwrap();
         conn.execute("INSERT INTO cover_templates (id, name, design, created_at, updated_at) VALUES ('c', 'C', 'broken', 7, 7)", []).unwrap();
@@ -2182,6 +2209,25 @@ mod tests {
         delete_custom_template(&mut conn, "custom-1").unwrap();
         assert_eq!(list_custom_templates(&conn).unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["custom-2"]);
         assert_eq!(list_cover_templates(&conn).unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b"]);
+    }
+
+    #[test]
+    fn added_templates_keep_their_filters_and_older_ones_have_none() {
+        let conn = Connection::open_in_memory().unwrap();
+        // The table as version 0.20.0 made it.
+        conn.execute_batch(
+            "CREATE TABLE custom_templates (id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, html TEXT NOT NULL, created_at INTEGER NOT NULL);
+             INSERT INTO custom_templates VALUES ('custom-1', 'Old', 'Quotes', '<p>', 1);",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+
+        let industries = ["Real Estate".to_string(), "রেস্টুরেন্ট".to_string()];
+        add_custom_template(&conn, "New", "Quotes", &industries, &[], "<p>", 2).unwrap();
+        let templates = list_custom_templates(&conn).unwrap();
+        assert_eq!((templates[0].industries.as_deref(), templates[0].styles.as_deref()), (Some(&industries[..]), Some(&[][..])));
+        assert_eq!((templates[1].name.as_str(), &templates[1].industries, &templates[1].styles), ("Old", &None, &None));
     }
 
     #[test]

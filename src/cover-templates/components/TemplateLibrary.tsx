@@ -19,7 +19,7 @@ import {
 } from '../templates/types';
 import { getTemplateById } from '../templates/registry';
 import { TemplateStage } from '../templates/TemplateStage';
-import { INDUSTRIES, STYLES, industriesOf, styleOf, type Industry, type Style } from '../utils/templateFilters';
+import { INDUSTRIES, STYLES, industriesOf, mergeNames, stylesOf } from '../utils/templateFilters';
 
 interface TemplateLibraryProps {
   templates: TemplateDefinition[];
@@ -36,23 +36,24 @@ interface TemplateLibraryProps {
 }
 
 /** One row of filters: a name, "all", and the choices with how many templates each would show. */
-function FilterRow<T extends string>({ label, all, options, value, counts, activeClass, idleClass, onChange }: {
+function FilterRow({ label, all, options, value, counts, activeClass, idleClass, onChange }: {
   label: string;
   all: string;
-  options: readonly T[];
-  value: T | 'All';
-  counts: Record<string, number>;
+  options: string[];
+  /** Empty for all. */
+  value: string;
+  counts: Map<string, number>;
   activeClass: string;
   idleClass: string;
-  onChange: (value: T | 'All') => void;
+  onChange: (value: string) => void;
 }) {
   return (
     <div role="group" aria-label={label} className="flex flex-col sm:flex-row sm:items-start gap-x-3 gap-y-1.5">
       <span className="w-16 shrink-0 sm:pt-2 text-[11px] font-semibold uppercase tracking-wider text-gray-500">{label}</span>
       <div className="flex flex-wrap items-center gap-1.5">
-        {(['All', ...options] as const).map(option => {
+        {['', ...options].map(option => {
           const active = value === option;
-          const count = counts[option] ?? 0;
+          const count = counts.get(option) ?? 0;
           return (
             <button
               key={option}
@@ -63,7 +64,7 @@ function FilterRow<T extends string>({ label, all, options, value, counts, activ
                 !active && count === 0 ? 'opacity-50' : ''
               }`}
             >
-              {option === 'All' ? all : option}
+              {option || all}
               <span className={`ml-1.5 tabular-nums text-[11px] ${active ? 'text-white/75' : 'text-gray-500'}`}>{count}</span>
             </button>
           );
@@ -87,8 +88,8 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeType, setActiveType] = useState<'all' | 'static' | 'animated'>('all');
-  const [activeIndustry, setActiveIndustry] = useState<Industry | 'All'>('All');
-  const [activeStyle, setActiveStyle] = useState<Style | 'All'>('All');
+  const [activeIndustry, setActiveIndustry] = useState('');
+  const [activeStyle, setActiveStyle] = useState('');
   const [activeFormat, setActiveFormat] = useState<TemplateFormat | 'all'>('all');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [mineOnly, setMineOnly] = useState(false);
@@ -105,10 +106,17 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
     return { all: templates.length, static: staticCount, animated: animatedCount };
   }, [templates]);
 
+  // A picked name stays even when its last template was deleted, so it can be switched off.
+  const industryNames = useMemo(() => mergeNames(INDUSTRIES, [...templates.flatMap(industriesOf), activeIndustry].filter(Boolean)), [templates, activeIndustry]);
+  const styleNames = useMemo(() => mergeNames(STYLES, [...templates.flatMap(stylesOf), activeStyle].filter(Boolean)), [templates, activeStyle]);
+
   const { filteredTemplates, industryCounts, styleCounts } = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const industryCounts: Record<string, number> = { All: 0 };
-    const styleCounts: Record<string, number> = { All: 0 };
+    const industryCounts = new Map<string, number>();
+    const styleCounts = new Map<string, number>();
+    const count = (counts: Map<string, number>, names: string[]) => {
+      for (const name of ['', ...names]) counts.set(name, (counts.get(name) ?? 0) + 1);
+    };
     const filteredTemplates = templates.filter(t => {
       const kind = t.templateType === 'animated' ? 'animated' : 'static';
       if (activeType !== 'all' && kind !== activeType) return false;
@@ -116,12 +124,12 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
       if (mineOnly && !t.custom) return false;
       if (activeFormat !== 'all' && !t.supportedFormats.includes(activeFormat)) return false;
       const industries = industriesOf(t);
-      const style = styleOf(t);
+      const styles = stylesOf(t);
       if (q) {
         const haystack = [
           t.name,
           t.category,
-          style,
+          ...styles,
           ...industries,
           kind,
           ...t.tags,
@@ -133,10 +141,10 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
         if (!haystack.includes(q)) return false;
       }
       // Each row counts what its choices would show next to the choice in the other row.
-      const inIndustry = activeIndustry === 'All' || industries.includes(activeIndustry);
-      const inStyle = activeStyle === 'All' || style === activeStyle;
-      if (inStyle) for (const key of ['All', ...industries]) industryCounts[key] = (industryCounts[key] || 0) + 1;
-      if (inIndustry) for (const key of ['All', style]) styleCounts[key] = (styleCounts[key] || 0) + 1;
+      const inIndustry = !activeIndustry || industries.includes(activeIndustry);
+      const inStyle = !activeStyle || styles.includes(activeStyle);
+      if (inStyle) count(industryCounts, industries);
+      if (inIndustry) count(styleCounts, styles);
       return inIndustry && inStyle;
     });
     return { filteredTemplates, industryCounts, styleCounts };
@@ -158,8 +166,8 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
   const clearFilters = () => {
     setSearchQuery('');
     setActiveType('all');
-    setActiveIndustry('All');
-    setActiveStyle('All');
+    setActiveIndustry('');
+    setActiveStyle('');
     setActiveFormat('all');
     setFavoritesOnly(false);
     setMineOnly(false);
@@ -168,8 +176,8 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
     activeType !== 'all' ||
-    activeIndustry !== 'All' ||
-    activeStyle !== 'All' ||
+    activeIndustry !== '' ||
+    activeStyle !== '' ||
     activeFormat !== 'all' ||
     favoritesOnly ||
     mineOnly;
@@ -356,7 +364,7 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
             <FilterRow
               label="Industry"
               all="All Industries"
-              options={INDUSTRIES}
+              options={industryNames}
               value={activeIndustry}
               counts={industryCounts}
               activeClass="bg-blue-600 border-blue-600 text-white"
@@ -366,7 +374,7 @@ export const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
             <FilterRow
               label="Style"
               all="All Styles"
-              options={STYLES}
+              options={styleNames}
               value={activeStyle}
               counts={styleCounts}
               activeClass="bg-gray-900 border-gray-900 text-white"

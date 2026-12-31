@@ -171,6 +171,9 @@ export interface TemplateDefinition {
   animation?: AnimatedTemplateConfig;
   /** Added by the user as an HTML file. */
   custom?: boolean;
+  /** Filters the user picked for it; without them they are worked out, see utils/templateFilters.ts. */
+  industries?: string[];
+  styles?: string[];
 }
 
 export interface SavedTemplateDesign {

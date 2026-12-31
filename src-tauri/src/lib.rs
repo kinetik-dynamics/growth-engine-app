@@ -573,7 +573,14 @@ async fn read_template_file(path: String) -> Result<String, String> {
 
 /// Keeps an HTML file as a new template and returns its id. The UI has checked what is in it.
 #[tauri::command]
-fn add_custom_template(app: AppHandle, name: String, category: String, html: String) -> Result<String, String> {
+fn add_custom_template(
+    app: AppHandle,
+    name: String,
+    category: String,
+    industries: Vec<String>,
+    styles: Vec<String>,
+    html: String,
+) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Give the template a name.".into());
@@ -581,7 +588,7 @@ fn add_custom_template(app: AppHandle, name: String, category: String, html: Str
     if html.len() > MAX_TEMPLATE_BYTES {
         return Err("The file is larger than 8 MB. Use smaller pictures in it.".into());
     }
-    db::add_custom_template(&store::database(&app)?, name, &category, &html, now_ms())
+    db::add_custom_template(&store::database(&app)?, name, &category, &industries, &styles, &html, now_ms())
 }
 
 #[tauri::command]

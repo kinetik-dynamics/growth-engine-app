@@ -32,9 +32,9 @@ export function loadCustomTemplates(): Promise<void> {
   return loading;
 }
 
-export async function addCustomTemplate(name: string, category: string, html: string) {
-  const id = await api.addCustomTemplate(name, category, html);
-  show([readTemplateFile(html, { id, name, category }).template, ...custom]);
+export async function addCustomTemplate(template: Parameters<typeof api.addCustomTemplate>[0]) {
+  const id = await api.addCustomTemplate(template);
+  show([readTemplateFile(template.html, { ...template, id }).template, ...custom]);
 }
 
 export async function deleteCustomTemplate(id: string) {

@@ -897,7 +897,8 @@ export const api = {
   pickTemplateFolder: () => invoke<string[] | null>("pick_template_folder"),
   readTemplateFile: (path: string) => invoke<string>("read_template_file", { path }),
   /** Returns the new template's id. */
-  addCustomTemplate: (name: string, category: string, html: string) => invoke<string>("add_custom_template", { name, category, html }),
+  addCustomTemplate: (template: Pick<CustomTemplate, "name" | "category" | "html"> & { industries: string[]; styles: string[] }) =>
+    invoke<string>("add_custom_template", { ...template }),
   /** Also deletes the saved designs made from it. */
   deleteCustomTemplate: (id: string) => invoke<void>("delete_custom_template", { id }),
   templateAsset: (file: string) => invoke<string | null>("template_asset", { file }),
